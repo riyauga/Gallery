@@ -1200,8 +1200,8 @@ public sealed class CatalogPage : Grid
         _cardColumns = 0;
         foreach (var entry in items)
         {
-            var subtitle = current.Kind == "character" && current.Origin == entry.Key ? "原作"
-                : current.Kind == "work" && entry.Origin != current.Key ? WorkName(entry.Origin) : entry.En;
+            var subtitle = entry.Name == entry.Zh ? entry.En : entry.Zh;
+            if (subtitle == entry.Name) subtitle = "";
             var button = new CatalogRelationCard(entry.Name, subtitle, () => _ = RunPopup(() => Delete(entry)))
             {
                 Tag = entry,
