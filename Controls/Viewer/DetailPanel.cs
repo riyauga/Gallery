@@ -9,7 +9,7 @@ namespace Gallery.Controls.Viewer;
 
 /// <summary>
 /// 单图查看器右侧详情面板，照搬 galleryold preview.py（容器与美术按 photos 规范）：
-/// 宽 360、圆角 12；小节「图片信息」（文件名 / 宽×高 / 目录）、七类标签贴纸、
+/// 宽 360、圆角 12；小节「文件信息」（文件名 / 宽×高 / 目录）、七类标签贴纸、
 /// 「来源」（网址占满一行，文字可选中复制）、「作者评论」（标题加粗 + 正文，没有就收起）；
 /// 文件名、目录、来源、评论正文、标签文字均可鼠标选中复制，不再单独放复制按钮。
 /// 标签贴纸右键：复制此标签、按此标签进行筛选（后者交给宿主关掉预览回图库筛选）。
@@ -94,7 +94,7 @@ public sealed class DetailPanel : Grid
         infoHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var infoTitle = new TextBlock
         {
-            Text = "图片信息",
+            Text = "文件信息",
             FontSize = 13,
             Opacity = 0.6,
             VerticalAlignment = VerticalAlignment.Center,

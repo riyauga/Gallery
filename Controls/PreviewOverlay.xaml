@@ -1,6 +1,6 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <!--  单图查看器：照搬 galleryold preview.py 结构（左图 + 右详情 360px；
-      内容区 margin(16,52,-16,-16)；窄窗 <900 上下分栏），
+      内容区 margin(16,52,-16,-16)；窄窗 <900 隐藏详情），
       容器与美术按 photos 规范。  -->
 <Grid
     x:Class="Gallery.Controls.PreviewOverlay"
@@ -16,6 +16,7 @@
     Visibility="Collapsed">
 
     <Grid.Resources>
+        <viewer:VideoTimeConverter x:Key="VideoTimeConverter" />
         <!--  沉浸式顶栏按钮：透明底，键盘使用原生焦点提示  -->
         <Style x:Key="TopBarButtonStyle" TargetType="Button">
             <Setter Property="Width" Value="34" />
@@ -31,6 +32,7 @@
             <Setter Property="Width" Value="38" />
             <Setter Property="Height" Value="34" />
             <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="4" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Foreground" Value="White" />
@@ -49,8 +51,9 @@
                     <CompositeTransform x:Name="FlightTransform" />
                 </Grid.RenderTransform>
                 <viewer:ImageViewer x:Name="Viewer" />
-                <viewer:VideoViewer x:Name="VideoPlayer" Visibility="Collapsed" />
             </Grid>
+            <!-- 视频表面不进入图片飞入变换树，窗口尺寸变化直接作用于播放面。 -->
+            <viewer:VideoViewer x:Name="VideoPlayer" CornerRadius="8" Visibility="Collapsed" />
 
             <!--  全屏时左右边缘感应带：指针贴边才唤醒翻页箭头  -->
             <Border
@@ -72,47 +75,53 @@
                 PointerEntered="RightEdgeHost_PointerEntered"
                 PointerExited="RightEdgeHost_PointerExited" />
 
-            <!--  翻页按钮 44×44、垂直居中、距边 12（照 galleryold）  -->
+            <!--  翻页按钮 32×32、垂直居中、距边 12（照 galleryold）  -->
             <Button
                 x:Name="PrevButton"
-                Width="44"
-                Height="44"
+                Width="32"
+                Height="32"
                 Margin="12,0,0,0"
                 HorizontalAlignment="Left"
                 VerticalAlignment="Center"
                 Background="#66000000"
+                CornerRadius="4"
+                Padding="0"
                 BorderThickness="0"
                 Click="Prev_Click"
                 ToolTipService.ToolTip="上一张">
-                <FontIcon FontSize="20" Foreground="White" Glyph="&#xE76B;" />
+                <FontIcon FontSize="16" Foreground="White" Glyph="&#xE76B;" />
             </Button>
             <Button
                 x:Name="NextButton"
-                Width="44"
-                Height="44"
+                Width="32"
+                Height="32"
                 Margin="0,0,12,0"
                 HorizontalAlignment="Right"
                 VerticalAlignment="Center"
                 Background="#66000000"
+                CornerRadius="4"
+                Padding="0"
                 BorderThickness="0"
                 Click="Next_Click"
                 ToolTipService.ToolTip="下一张">
-                <FontIcon FontSize="20" Foreground="White" Glyph="&#xE76C;" />
+                <FontIcon FontSize="16" Foreground="White" Glyph="&#xE76C;" />
             </Button>
 
-            <!--  关闭按钮 44×44、图片区右上 (12,12)  -->
+            <!--  关闭按钮 32×32、图片区右上 (12,12)  -->
             <Button
                 x:Name="CloseButton"
-                Width="44"
-                Height="44"
+                Width="32"
+                Height="32"
                 Margin="0,12,12,0"
                 HorizontalAlignment="Right"
                 VerticalAlignment="Top"
                 Background="#66000000"
+                CornerRadius="4"
+                Padding="0"
                 BorderThickness="0"
                 Click="Close_Click"
                 ToolTipService.ToolTip="关闭">
-                <FontIcon FontSize="22" Foreground="White" Glyph="&#xE711;" />
+                <FontIcon FontSize="16" Foreground="White" Glyph="&#xE711;" />
             </Button>
 
             <!--  底部缩放条悬停区：鼠标悬停或键盘 Tab 进入时浮出，持有焦点时保留
@@ -238,7 +247,7 @@
                         BorderThickness="0"
                         Click="Fullscreen_Click"
                         Foreground="White"
-                        ToolTipService.ToolTip="全屏">
+                        ToolTipService.ToolTip="全屏（F / 双击画面）">
                         <FontIcon x:Name="FullscreenIcon" FontSize="16" Glyph="&#xE740;" />
                     </Button>
                 </StackPanel>
@@ -267,12 +276,12 @@
 
                     <Grid
                         Grid.Row="0"
-                        Margin="4,0"
+                        Margin="10,0"
                         ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="42" />
+                            <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="42" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBlock
                             x:Name="VideoElapsedText"
@@ -280,11 +289,11 @@
                             FontSize="11"
                             Foreground="#B3FFFFFF"
                             Text="0:00"
-                            TextAlignment="Right" />
+                            TextAlignment="Left" />
                         <Slider
                             x:Name="VideoSeekSlider"
+                            ThumbToolTipValueConverter="{StaticResource VideoTimeConverter}"
                             Grid.Column="1"
-                            Height="22"
                             VerticalAlignment="Center"
                             AutomationProperties.Name="播放进度"
                             Maximum="1"
@@ -297,7 +306,6 @@
                         <TextBlock
                             x:Name="VideoDurationText"
                             Grid.Column="2"
-                            Margin="6,0,0,0"
                             VerticalAlignment="Center"
                             FontSize="11"
                             Foreground="#B3FFFFFF"
@@ -326,7 +334,7 @@
                                 AutomationProperties.Name="下一个视频"
                                 Click="VideoNext_Click"
                                 Style="{StaticResource VideoBarButtonStyle}"
-                                ToolTipService.ToolTip="下一个视频">
+                                ToolTipService.ToolTip="下一个视频（Shift+N）">
                                 <FontIcon FontSize="18" Glyph="&#xE893;" />
                             </Button>
                         </StackPanel>
@@ -341,8 +349,8 @@
                                 Style="{StaticResource VideoBarButtonStyle}"
                                 ToolTipService.ToolTip="音量">
                                 <Button.Flyout>
-                                    <Flyout Placement="Top">
-                                        <StackPanel Width="40" Spacing="8">
+                                    <Flyout Placement="Top" FlyoutPresenterStyle="{StaticResource VideoVolumeFlyoutPresenterStyle}">
+                                        <StackPanel Width="34" Spacing="8">
                                             <TextBlock
                                                 Margin="0,2,0,0"
                                                 FontSize="13"
@@ -436,7 +444,7 @@
                                 AutomationProperties.Name="全屏"
                                 Click="VideoFullscreen_Click"
                                 Style="{StaticResource VideoBarButtonStyle}"
-                                ToolTipService.ToolTip="全屏">
+                                ToolTipService.ToolTip="全屏（F / 双击画面）">
                                 <FontIcon
                                     x:Name="VideoFullscreenIcon"
                                     FontSize="18"

@@ -1,4 +1,4 @@
-using Microsoft.UI;
+﻿using Microsoft.UI;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -774,8 +774,6 @@ public sealed partial class MainWindow : Window
             AppService.Settings.Changed -= OnSettingsChangedForSearchHistory;
         };
         _page.ToastRequested += ShowToast;
-        _page.ToastRequested += ShowToast;
-        _page.ToastRequested += ShowToast;
         _page.ToastKindRequested += (msg, kind, detail) => ShowToast(msg, kind, detail);
         _page.PreviewRequested += req => Preview.Open(req);
         _page.ItemsChanged += items =>
@@ -1540,8 +1538,9 @@ public sealed partial class MainWindow : Window
 
     private void OnWindowActivatedForSearchHistory(object sender, WindowActivatedEventArgs args)
     {
-        if (_searchHistoryPopup is not { IsOpen: true }) return;
         if (args.WindowActivationState != WindowActivationState.Deactivated) return;
+        Preview.CancelVideoShortcut();
+        if (_searchHistoryPopup is not { IsOpen: true }) return;
         // 浮层是独立 HWND，开它本身也可能触发失活；等激活稳定后按真正的前台窗口判断。
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
@@ -1780,7 +1779,7 @@ public sealed partial class MainWindow : Window
 
     private bool HasKeyboardPopup()
         => DialogService.IsShowing || RootGrid.XamlRoot is { } root
-            && VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(popup => popup.IsOpen && popup.Child is not ToolTip);
+            && VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(popup => popup.IsOpen && popup.IsHitTestVisible && popup.Child is not ToolTip);
 
     private static bool IsTextKeyboardFocus(DependencyObject? focused)
     {

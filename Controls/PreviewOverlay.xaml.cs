@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
@@ -17,7 +17,7 @@ namespace Gallery.Controls;
 
 /// <summary>
 /// 单图查看器：照搬 galleryold preview.py 的行为（容器与美术按 photos 规范）。
-/// 宽 ≥900：左图 + 右详情 360px；窄窗上下分栏。
+/// 宽 ≥900 DIP：左图 + 右详情 360 DIP；窄窗隐藏详情。
 /// 缩放/平移/翻页在 ImageViewer；详情在 DetailPanel；
 /// 打开使用 300ms 飞入／渐入；关闭立即收起，不保留关闭动画和命中遮罩。
 /// </summary>
@@ -25,6 +25,8 @@ public sealed partial class PreviewOverlay : Grid
 {
     private IReadOnlyList<PhotoItem> _items = Array.Empty<PhotoItem>();
     private int _index;
+    private readonly VideoBarVisibility _videoBarVisibility;
+    private readonly VideoPlaybackInput _videoInput;
 
     public event Action<string>? ToastRequested;
     public event Action<Gallery.Models.PhotoItem>? TagsEdited;
@@ -42,6 +44,19 @@ public sealed partial class PreviewOverlay : Grid
     public PreviewOverlay()
     {
         InitializeComponent();
+        VideoSeekPreview.Attach(VideoSeekSlider, VideoPlayer);
+        _videoBarVisibility = new VideoBarVisibility(PhotoArea, VideoBar, VideoPlayer);
+        _videoInput = new VideoPlaybackInput(VideoPlayer, this, () => SetFullscreen(!_fullscreen), direction =>
+        {
+            int next = FindAdjacentVideoIndex(direction);
+            if (next >= 0) { _index = next; ShowCurrent(); }
+        });
+        VideoPlayer.VolumeChanged += SyncVideoVolume;
+        PreviewKeyDown += (_, e) =>
+        {
+            if (!e.Handled && _items.Count > 0 && _items[_index].IsVideo
+                && TryHandleKey(e.Key, e.KeyStatus.WasKeyDown)) e.Handled = true;
+        };
         // ImageViewer 平移时会吃掉 PointerMoved（Handled=true），边缘唤醒必须用 handledEventsToo 订阅
         AddHandler(PointerMovedEvent, new PointerEventHandler(OnOverlayPointerMoved), true);
         PreviewKeyDown += (_, args) =>
@@ -90,6 +105,7 @@ public sealed partial class PreviewOverlay : Grid
             LoadingText.Text = "正在加载图片…";
             LoadingText.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
         };
+        Viewer.DragRejected += message => ToastRequested?.Invoke(message);
         Viewer.LoadFailed += message =>
         {
             LoadingText.Text = "无法显示图片";
@@ -147,7 +163,6 @@ public sealed partial class PreviewOverlay : Grid
     private bool _syncingSeek;
     private bool _seeking;
     private bool _syncingVolume;
-    private CastingDevicePicker? _castingPicker;
     private CastingConnection? _castingConnection;
     private bool _fullscreen;
     private bool _infoInFullscreen;
@@ -278,7 +293,7 @@ public sealed partial class PreviewOverlay : Grid
 
     /// <summary>
     /// 全屏布局：收起右侧详情栏（顶栏 ⓘ 可临时唤回），图片铺满，翻页箭头改成边缘唤醒。
-    /// 退出全屏时恢复窗口态（详情栏常显、箭头常显）。
+    /// 退出全屏时恢复窗口态（详情栏按窗口宽度显示、箭头常显）。
     /// </summary>
     private void ApplyFullscreenLayout()
     {
@@ -485,6 +500,8 @@ public sealed partial class PreviewOverlay : Grid
 
         ShowCurrent(request.Thumbnail);
         Focus(FocusState.Programmatic);
+        if (_items[_index].IsVideo)
+            DispatcherQueue.TryEnqueue(() => { if (IsOpen) VideoPlayer.Focus(FocusState.Programmatic); });
 
         // 动画统一飞入（用户裁决：抛弃淡入淡出）；遮罩同步渐入 300ms
         double srcX = request.SourceRect.X - 16;
@@ -535,31 +552,20 @@ public sealed partial class PreviewOverlay : Grid
 
     private void Relayout(double areaW, double areaH)
     {
-        // 照 galleryold layout_panels：宽 ≥900 左图+右详情 360；窄窗上下分栏（图片区高 50%）
         if (areaW <= 0) return;
         if (_fullscreen)
         {
             PhotoArea.Margin = new Thickness(0);
             return;
         }
-        if (areaW >= 900)
-        {
-            PhotoArea.Margin = new Thickness(0, 0, 380, 0); // 图片区宽 = area-380
-            Detail.HorizontalAlignment = HorizontalAlignment.Right;
-            Detail.VerticalAlignment = VerticalAlignment.Stretch;
-            Detail.Margin = new Thickness(0);
-            Detail.Width = 360;
-            Detail.Height = double.NaN;
-        }
-        else
-        {
-            PhotoArea.Margin = new Thickness(0, 0, 0, areaH / 2); // 图片区上半 50%
-            Detail.HorizontalAlignment = HorizontalAlignment.Stretch;
-            Detail.VerticalAlignment = VerticalAlignment.Bottom;
-            Detail.Margin = new Thickness(0);
-            Detail.Width = double.NaN;
-            Detail.Height = areaH / 2;
-        }
+        bool showDetails = areaW >= 900;
+        Detail.Visibility = showDetails ? Visibility.Visible : Visibility.Collapsed;
+        PhotoArea.Margin = showDetails ? new Thickness(0, 0, 380, 0) : new Thickness(0);
+        Detail.HorizontalAlignment = HorizontalAlignment.Right;
+        Detail.VerticalAlignment = VerticalAlignment.Stretch;
+        Detail.Margin = new Thickness(0);
+        Detail.Width = 360;
+        Detail.Height = double.NaN;
     }
 
     /// <summary>分级标签的悬停说明：有分级依据就给四级+来源+概率，否则明确说不知道。</summary>
@@ -636,6 +642,7 @@ public sealed partial class PreviewOverlay : Grid
     {
         bool video = _items.Count > 0 && _items[_index].IsVideo;
         VideoBar.Visibility = video ? Visibility.Visible : Visibility.Collapsed;
+        _videoBarVisibility.SetEnabled(video);
         if (!video)
         {
             _seeking = false;
@@ -647,6 +654,15 @@ public sealed partial class PreviewOverlay : Grid
         SyncVideoVolume();
         UpdateVideoFullscreen();
     }
+
+    private int FindAdjacentVideoIndex(int direction)
+    {
+        for (int i = _index + direction; i >= 0 && i < _items.Count; i += direction)
+            if (_items[i].IsVideo) return i;
+        return -1;
+    }
+
+    public void CancelVideoShortcut() => _videoInput.Cancel();
 
     private int FindNextVideoIndex()
     {
@@ -667,13 +683,13 @@ public sealed partial class PreviewOverlay : Grid
         if (_items.Count == 0 || !_items[_index].IsVideo) return;
         bool playing = VideoPlayer.IsPlaying;
         VideoPlayPauseIcon.Glyph = playing ? "\uE769" : "\uE768";
-        ToolTipService.SetToolTip(VideoPlayPauseButton, playing ? "暂停" : "播放");
+        ToolTipService.SetToolTip(VideoPlayPauseButton, playing ? "暂停（空格）" : "播放（空格）");
     }
 
     private void UpdateVideoFullscreen()
     {
         VideoFullscreenIcon.Glyph = _fullscreen ? "\uE73F" : "\uE740";
-        ToolTipService.SetToolTip(VideoFullscreenButton, _fullscreen ? "退出全屏" : "全屏");
+        ToolTipService.SetToolTip(VideoFullscreenButton, _fullscreen ? "退出全屏（F / 双击画面）" : "全屏（F / 双击画面）");
     }
 
     private void SyncVideoVolume()
@@ -724,13 +740,7 @@ public sealed partial class PreviewOverlay : Grid
         VideoDurationText.Text = FormatTime(TimeSpan.FromSeconds(seconds));
     }
 
-    private static string FormatTime(TimeSpan value)
-    {
-        if (value < TimeSpan.Zero) value = TimeSpan.Zero;
-        return value.TotalHours >= 1
-            ? $"{(int)value.TotalHours}:{value.Minutes:00}:{value.Seconds:00}"
-            : $"{value.Minutes}:{value.Seconds:00}";
-    }
+    private static string FormatTime(TimeSpan value) => VideoTimeConverter.Format(value);
 
     private void VideoPlayPause_Click(object sender, RoutedEventArgs e) => VideoPlayer.TogglePlayPause();
 
@@ -778,55 +788,26 @@ public sealed partial class PreviewOverlay : Grid
 
     private void VideoBar_RightTapped(object sender, RightTappedRoutedEventArgs e) => e.Handled = true;
 
-    private void VideoCast_Click(object sender, RoutedEventArgs e)
+    private async void VideoCast_Click(object sender, RoutedEventArgs e)
     {
-        if (_items.Count == 0 || !_items[_index].IsVideo) return;
+        if (_items.Count == 0 || !_items[_index].IsVideo || XamlRoot is null) return;
         try
         {
-            _castingPicker ??= CreateCastingPicker();
-            var root = XamlRoot?.Content as UIElement;
-            var point = root is null
-                ? VideoSettingsButton.TransformToVisual(this).TransformPoint(new Point(0, 0))
-                : VideoSettingsButton.TransformToVisual(root).TransformPoint(new Point(0, 0));
-            _castingPicker.Show(new Rect(point.X, point.Y, VideoSettingsButton.ActualWidth, VideoSettingsButton.ActualHeight));
+            var device = await VideoCastingDialog.ShowAsync(XamlRoot);
+            if (device is null || !IsOpen) return;
+            await StopCastingAsync();
+            var connection = device.CreateCastingConnection();
+            connection.ErrorOccurred += (_, errorArgs) => DispatcherQueue.TryEnqueue(
+                () => ToastRequested?.Invoke("投屏失败：" + errorArgs.ErrorStatus));
+            _castingConnection = connection;
+            var result = await connection.RequestStartCastingAsync(VideoPlayer.GetAsCastingSource());
+            ToastRequested?.Invoke(result == CastingConnectionErrorStatus.Succeeded
+                ? "已开始投放到 " + device.FriendlyName : "投屏失败：" + result);
         }
         catch (Exception ex)
         {
-            ToastRequested?.Invoke("无法打开投屏设备列表：" + ex.Message);
+            ToastRequested?.Invoke("投屏失败：" + ex.Message);
         }
-    }
-
-    private CastingDevicePicker CreateCastingPicker()
-    {
-        var picker = new CastingDevicePicker();
-        picker.Filter.SupportsVideo = true;
-        picker.CastingDeviceSelected += OnCastingDeviceSelected;
-        var hwnd = AppService.MainWindowHandle;
-        if (hwnd != IntPtr.Zero)
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-        return picker;
-    }
-
-    private void OnCastingDeviceSelected(CastingDevicePicker sender, CastingDeviceSelectedEventArgs args)
-    {
-        var device = args.SelectedCastingDevice;
-        DispatcherQueue.TryEnqueue(async () =>
-        {
-            try
-            {
-                await StopCastingAsync();
-                var connection = device.CreateCastingConnection();
-                connection.ErrorOccurred += (_, errorArgs) => DispatcherQueue.TryEnqueue(
-                    () => ToastRequested?.Invoke("投屏失败：" + errorArgs.ErrorStatus));
-                _castingConnection = connection;
-                await connection.RequestStartCastingAsync(VideoPlayer.GetAsCastingSource());
-                DispatcherQueue.TryEnqueue(() => ToastRequested?.Invoke("已开始投放到 " + device.FriendlyName));
-            }
-            catch (Exception ex)
-            {
-                DispatcherQueue.TryEnqueue(() => ToastRequested?.Invoke("投屏失败：" + ex.Message));
-            }
-        });
     }
 
     private async Task StopCastingAsync()
@@ -888,10 +869,10 @@ public sealed partial class PreviewOverlay : Grid
     }
 
     private bool HasInputPopup() => DialogService.IsShowing || XamlRoot is { } root
-        && VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(p => p.IsOpen && p.Child is not ToolTip);
+        && VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(p => p.IsOpen && p.IsHitTestVisible && p.Child is not ToolTip);
 
     /// <summary>窗口加速器和查看器按键共用的隔离入口；控件与弹层保留自身按键。</summary>
-    public bool TryHandleKey(VirtualKey key)
+    public bool TryHandleKey(VirtualKey key, bool repeat = false)
     {
         if (!IsOpen || HasInputPopup()) return false;
         bool control = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
@@ -913,14 +894,16 @@ public sealed partial class PreviewOverlay : Grid
             return true;
         }
         if (key is not (VirtualKey.Escape or VirtualKey.Left or VirtualKey.Right
-            or VirtualKey.Space or VirtualKey.Delete or VirtualKey.F2)) return false;
+            or VirtualKey.Space or VirtualKey.Delete or VirtualKey.F2
+            or VirtualKey.Up or VirtualKey.Down or VirtualKey.F or VirtualKey.M or VirtualKey.P or VirtualKey.N)) return false;
         if (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
                 .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)
             || Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu)
                 .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) return false;
         // Delete/F2/Esc 是查看器自身命令：按钮、滑块、只读文本都不消费它们，焦点落在这些控件上也要穿透到遮罩；
-        // 空格/方向键仍让给控件（按钮激活、焦点导航、滑块调值），输入控件一律保留自身按键。
+        // 视频快捷键优先于普通按钮；输入、滑杆和选择控件保留自身按键。
         bool viewerKey = key is VirtualKey.Delete or VirtualKey.F2 or VirtualKey.Escape;
+        bool video = _items.Count > 0 && _items[_index].IsVideo;
         var focused = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
         bool inside = false;
         for (var current = focused; current is not null; current = VisualTreeHelper.GetParent(current))
@@ -928,21 +911,23 @@ public sealed partial class PreviewOverlay : Grid
             if (ReferenceEquals(current, this)) { inside = true; break; }
             if (current is TextBox or PasswordBox or RichEditBox or AutoSuggestBox or SearchInputBox) return false;
             if (current is TextBlock { IsTextSelectionEnabled: true } && !viewerKey) return false;
-            if (current is (ButtonBase or RangeBase or Selector)
-                && key is VirtualKey.Space or VirtualKey.Left or VirtualKey.Right) return false;
+            if ((current is RangeBase or Selector || !video && current is ButtonBase)
+                && key is VirtualKey.Space or VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down) return false;
         }
         if (!inside && !viewerKey) return false;
         if (key == VirtualKey.Space && (_items.Count == 0 || !_items[_index].IsVideo)) return false;
+        bool shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (video && _videoInput.HandleKeyDown(key, shift, repeat)) return true;
+        if (shift || key is VirtualKey.Up or VirtualKey.Down or VirtualKey.M or VirtualKey.P or VirtualKey.N) return false;
         switch (key)
         {
             // Photos 语义：全屏时 Esc 先退出全屏，再按一次才关查看器
             case VirtualKey.Escape when _fullscreen: SetFullscreen(false); break;
             case VirtualKey.Escape: Close(); break;
+            case VirtualKey.F: if (!repeat) SetFullscreen(!_fullscreen); break;
             case VirtualKey.Left: Move(-1); break;
             case VirtualKey.Right: Move(1); break;
-            case VirtualKey.Space when _items.Count > 0 && _items[_index].IsVideo:
-                VideoPlayer.TogglePlayPause();
-                break;
             case VirtualKey.Delete when _items.Count > 0:
                 if (DeleteRequested is { } delete) _ = delete(new[] { _items[_index].ImageId });
                 break;
@@ -955,7 +940,7 @@ public sealed partial class PreviewOverlay : Grid
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (!e.Handled && TryHandleKey(e.Key)) e.Handled = true;
+        if (!e.Handled && TryHandleKey(e.Key, e.KeyStatus.WasKeyDown)) e.Handled = true;
     }
 
     /// <summary>删除/重命名/移动前由宿主调用：暂停并释放视频文件句柄。</summary>

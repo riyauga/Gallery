@@ -5,7 +5,6 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
-using Windows.Graphics.Imaging;
 using Gallery.Controls;
 using Gallery.Models;
 using Gallery.Services;
@@ -83,7 +82,7 @@ public sealed partial class GalleryPage : UserControl
     public event Action? FileOperationStarting;
 
     /// <summary>应用内拖拽携带的图片 ID（逗号分隔）；外部目标仍走 CF_HDROP 复制语义。</summary>
-    public const string DragImageIdsFormat = "Gallery.DragImageIds";
+    public const string DragImageIdsFormat = PhotoDragSource.DragImageIdsFormat;
 
     /// <summary>当前结果集快照（查看器翻页/标签刷新共用）。</summary>
     public IReadOnlyList<PhotoItem> CurrentItems => _items;
@@ -620,18 +619,7 @@ public sealed partial class GalleryPage : UserControl
     /// 抽成静态方法便于 --verify-drag-guard 直接验逻辑。
     /// </summary>
     internal static bool IsBlurBlocked(IReadOnlyList<PhotoItem> items, out string message)
-    {
-        message = "";
-        if (AppService.Settings?.Settings.nsfw_display != "blur") return false;
-        var blocked = items
-            .Where(it => it.NeedsProtection)
-            .Select(it => it.Name)
-            .ToList();
-        if (blocked.Count == 0) return false;
-        message = $"敏感内容已模糊，不能拖出：{blocked[0]}" +
-            (blocked.Count > 1 ? $" 等 {blocked.Count} 张" : "");
-        return true;
-    }
+        => PhotoDragSource.IsBlurBlocked(items, out message);
 
     /// <summary>拖拽外发：文件 URI 交给系统（CF_HDROP），复制语义防同盘搬移；
     /// 同时带上图片 ID，供侧栏目录在应用内识别为移动。</summary>
@@ -651,80 +639,8 @@ public sealed partial class GalleryPage : UserControl
         else
             items.Add(tile.Item);
 
-        var storageFiles = new List<Windows.Storage.StorageFile>();
-        foreach (var it in items)
-        {
-            try
-            {
-                storageFiles.Add(await Windows.Storage.StorageFile.GetFileFromPathAsync(it.FullPath));
-            }
-            catch (Exception ex) when (ex is IOException or System.IO.FileNotFoundException
-                or UnauthorizedAccessException)
-            {
-                SendToast($"{it.Name}：文件已不在原位，无法拖出", Gallery.Controls.ToastKind.Pending);
-                return;
-            }
-        }
-
-        // 模糊保护中拒绝拖出：拖出到资源管理器等于绕过遮罩看到原图
-        if (IsBlurBlocked(items, out var blockedMessage))
-        {
-            SendToast(blockedMessage, Gallery.Controls.ToastKind.Pending);
-            return;
-        }
-
-        // 跟手缩略图（96px）而不是整张卡片，避免拖动时挡住目标位置。
-        var dragVisual = await BuildDragVisualAsync(items[0]);
-
-        // StartDragAsync 使用 DragStarting 的数据包；局部创建的 DataPackage 不会交给系统。
-        void OnDragStarting(UIElement sender, DragStartingEventArgs args)
-        {
-            args.AllowedOperations = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
-            args.Data.RequestedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
-            args.Data.SetStorageItems(storageFiles);
-            var dragIds = items.Where(it => it.ImageId > 0).Select(it => it.ImageId).Distinct().ToArray();
-            if (dragIds.Length > 0)
-                args.Data.SetData(DragImageIdsFormat, string.Join(",", dragIds));
-            if (dragVisual is not null)
-            {
-                try
-                {
-                    args.DragUI.SetContentFromSoftwareBitmap(dragVisual,
-                        new Windows.Foundation.Point(dragVisual.PixelWidth / 2.0, dragVisual.PixelHeight / 2.0));
-                }
-                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException
-                    or ObjectDisposedException)
-                {
-                    AppService.DebugLog("drag visual failed: " + ex.Message);
-                }
-            }
-        }
-        tile.DragStarting += OnDragStarting;
-        try { await tile.StartDragAsync(start); }
-        finally
-        {
-            tile.DragStarting -= OnDragStarting;
-            dragVisual?.Dispose();
-        }
-    }
-
-    /// <summary>解码一张 96px 缩略图给系统拖拽层；失败时退回系统默认拖拽外观。</summary>
-    private static async Task<SoftwareBitmap?> BuildDragVisualAsync(PhotoItem item)
-    {
-        try
-        {
-            var preview = await ImageLoader.LoadThumbnailAsync(item, 96, ImageLoader.BlurStrength(item),
-                CancellationToken.None);
-            if (preview is not WriteableBitmap bitmap) return null;
-            return SoftwareBitmap.CreateCopyFromBuffer(bitmap.PixelBuffer, BitmapPixelFormat.Bgra8,
-                bitmap.PixelWidth, bitmap.PixelHeight, BitmapAlphaMode.Premultiplied);
-        }
-        catch (Exception ex) when (ex is OperationCanceledException or IOException
-            or UnauthorizedAccessException or ArgumentException or InvalidOperationException
-            or System.Runtime.InteropServices.COMException)
-        {
-            return null;
-        }
+        await PhotoDragSource.StartAsync(tile, start, items,
+            message => SendToast(message, Gallery.Controls.ToastKind.Pending));
     }
 
     /// <summary>
@@ -1427,7 +1343,7 @@ public sealed partial class GalleryPage : UserControl
             menu.Items.Add(new MenuFlyoutSeparator());
             if (!item.IsVideo)
                 menu.Items.Add(Item("复制图片内容", "\uE8C8", () => _ = CopyImageToClipboardAsync(item)));
-            menu.Items.Add(Item("复制为路径", "\uE71B", () =>
+            menu.Items.Add(Item("复制文件路径", "\uE71B", () =>
             {
                 var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
                 dp.SetText(item.FullPath);

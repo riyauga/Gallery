@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using Gallery.Models;
 using Gallery.Services;
 using Microsoft.UI.Text;
@@ -26,7 +26,7 @@ namespace Gallery.Controls.Viewer;
 /// </summary>
 public sealed partial class ViewerWindow : Window
 {
-    private const double EdgeArrowSize = 48;
+    private const double EdgeArrowSize = 32;
     private const double EdgeArrowMargin = 12;
 
     private readonly ViewerHost _host;
@@ -40,6 +40,8 @@ public sealed partial class ViewerWindow : Window
     private readonly ImageViewer _image = new();
     private readonly VideoViewer _video = new();
     private readonly VideoPlaybackBar _playback;
+    private readonly VideoBarVisibility _playbackVisibility;
+    private readonly VideoPlaybackInput _videoInput;
     private readonly ViewerFilmstrip _filmstrip = new();
     private readonly ViewerInfoPane _infoPane = new();
     private readonly Grid _bottomBar = new();
@@ -79,7 +81,6 @@ public sealed partial class ViewerWindow : Window
     private PhotoItem? _item;
     private int _width;
     private int _height;
-    private CastingDevicePicker? _castingPicker;
     private CastingConnection? _casting;
     private bool _started, _busy, _importing, _suspended, _closed, _allowClose, _fullscreen;
     private bool _updatingZoom;
@@ -109,9 +110,20 @@ public sealed partial class ViewerWindow : Window
 
         BuildTitleBar();
         (_previousButton, _nextButton) = BuildSurface();
-        _playback = new VideoPlaybackBar(_video, Cast);
+        _playback = new VideoPlaybackBar(_video, Cast, async () =>
+        {
+            int next = FindNextVideoIndex();
+            if (next >= 0) await NavigateToAsync(_files[next]);
+        }, ToggleFullscreen);
         Grid.SetRow(_playback, 0);
         _surface.Children.Add(_playback);
+        _playbackVisibility = new VideoBarVisibility(_surface, _playback, _video);
+        _videoInput = new VideoPlaybackInput(_video, _root, ToggleFullscreen, direction => _ = RunAsync(async () =>
+        {
+            int next = FindAdjacentVideoIndex(direction);
+            if (next >= 0) await NavigateToAsync(_files[next]);
+        }));
+        Activated += (_, e) => { if (e.WindowActivationState == WindowActivationState.Deactivated) _videoInput.Cancel(); };
 
         _infoButton = ViewerChrome.IconButton(ViewerChrome.Glyph.Info, "信息", _palette, 32, 15);
         _infoButton.Click += (_, _) => ToggleInfoPane();
@@ -134,6 +146,7 @@ public sealed partial class ViewerWindow : Window
         _root.ActualThemeChanged += (_, _) => ApplyTheme(_root.ActualTheme);
 
         _image.ZoomChanged += _ => SyncZoomWidget();
+        _image.DragRejected += ShowStatus;
         _image.LoadFailed += error => ShowStatus("无法打开图片：" + error);
         _video.Failed += error => DispatcherQueue.TryEnqueue(() => { if (!_closed) ShowStatus("无法播放视频：" + error); });
         _video.PlaybackStateChanged += () => { if (!_closed && _video.IsPlaying) _host.Playing(this); };
@@ -350,7 +363,7 @@ public sealed partial class ViewerWindow : Window
     /// </summary>
     /// <summary>
     /// 左右翻页：照 Lightbox/NavigationControl.xbf 的原实现——
-    /// 48×48 圆角底板（静止为亚克力、悬停 ControlStrongFill）、箭头 U+E76B/E76C、字号 20、
+    /// 32×32 圆角底板（静止为亚克力、悬停 ControlStrongFill）、箭头 U+E76B/E76C、字号 16、
     /// 距内容边缘 12、按下整体缩到 0.88（200ms）。不是「整条热区 + 小图标」。
     /// </summary>
     private Button EdgeArrow(string glyph, HorizontalAlignment side, int delta)
@@ -367,7 +380,7 @@ public sealed partial class ViewerWindow : Window
             BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(4),
             Background = ViewerChrome.Brush(_palette.Acrylic),
-            Content = ViewerChrome.Icon(glyph, 20, _palette.Text),
+            Content = ViewerChrome.Icon(glyph, 16, _palette.Text),
             Opacity = 0,
             IsTabStop = false,
             RenderTransformOrigin = new Windows.Foundation.Point(.5, .5),
@@ -568,6 +581,7 @@ public sealed partial class ViewerWindow : Window
         for (int index = 0; index < count; index++)
         {
             var child = VisualTreeHelper.GetChild(node, index);
+            if (ReferenceEquals(child, _playback)) continue;
             if (child is Button { Content: FontIcon icon }) icon.Foreground = ViewerChrome.Brush(_palette.Text);
             else if (child is FontIcon other) other.Foreground = ViewerChrome.Brush(_palette.Text);
             RecolorButtons(child);
@@ -608,6 +622,7 @@ public sealed partial class ViewerWindow : Window
             .OrderBy(file => Path.GetFileName(file), Comparer<string>.Create(StrCmpLogicalW)).ToArray());
         _files.Clear();
         _files.AddRange(files);
+        _playback.SetNextAvailable(FindNextVideoIndex() >= 0);
     }
 
     private Task DisplayAsync(string path)
@@ -666,7 +681,9 @@ public sealed partial class ViewerWindow : Window
         bool missing = _item is null;
         _image.Visibility = missing || video ? Visibility.Collapsed : Visibility.Visible;
         _video.Visibility = video ? Visibility.Visible : Visibility.Collapsed;
+        _playback.SetNextAvailable(FindNextVideoIndex() >= 0);
         _playback.Visibility = video ? Visibility.Visible : Visibility.Collapsed;
+        _playbackVisibility.SetEnabled(video);
         if (missing) _filmstrip.Visibility = Visibility.Collapsed;
         if (_editEntry is not null) _editEntry.Visibility = missing || video ? Visibility.Collapsed : Visibility.Visible;
         RebuildRightGroup(video);
@@ -677,11 +694,7 @@ public sealed partial class ViewerWindow : Window
     private void RebuildRightGroup(bool video)
     {
         _rightGroup.Children.Clear();
-        if (video)
-        {
-            _rightGroup.Children.Add(_fullscreenButton);
-            return;
-        }
+        if (video) return;
         BuildImageTools();
     }
 
@@ -728,6 +741,22 @@ public sealed partial class ViewerWindow : Window
                     });
                 }, TaskScheduler.Default);
         }
+    }
+
+    private int FindAdjacentVideoIndex(int direction)
+    {
+        int current = _files.FindIndex(path => path.Equals(CurrentPath, StringComparison.OrdinalIgnoreCase));
+        for (int i = current + direction; i >= 0 && i < _files.Count; i += direction)
+            if (ScannerService.VideoExts.Contains(Path.GetExtension(_files[i]))) return i;
+        return -1;
+    }
+
+    private int FindNextVideoIndex()
+    {
+        int current = _files.FindIndex(path => path.Equals(CurrentPath, StringComparison.OrdinalIgnoreCase));
+        for (int index = current + 1; index < _files.Count; index++)
+            if (ScannerService.VideoExts.Contains(Path.GetExtension(_files[index]))) return index;
+        return -1;
     }
 
     private async Task NavigateAsync(int delta)
@@ -1082,37 +1111,24 @@ public sealed partial class ViewerWindow : Window
         ToolTipService.SetToolTip(_fullscreenButton, _fullscreen ? "退出全屏" : "全屏");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_fullscreenButton, _fullscreen ? "退出全屏" : "全屏");
         AppWindow.SetPresenter(_fullscreen ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default);
-        // 全屏只切换呈现方式，标题栏与底部栏保留：仍有可见的退出入口，Esc/F11 同样可用。
+        _playbackVisibility.SetEnabled(_item?.IsVideo == true);
+        // 全屏只切换呈现方式，标题栏与底部栏保留：仍有可见的退出入口，Esc/F 同样可用。
     }
 
-    private void Cast()
+    private async void Cast()
     {
-        if (_item?.IsVideo != true) return;
+        if (_item?.IsVideo != true || _root.XamlRoot is null) return;
         try
         {
-            if (_castingPicker is null)
-            {
-                _castingPicker = new CastingDevicePicker();
-                _castingPicker.Filter.SupportsVideo = true;
-                WinRT.Interop.InitializeWithWindow.Initialize(_castingPicker, WinRT.Interop.WindowNative.GetWindowHandle(this));
-                _castingPicker.CastingDeviceSelected += async (_, args) =>
-                {
-                    if (_closed || _item?.IsVideo != true) return;
-                    try
-                    {
-                        _casting?.Dispose();
-                        _casting = args.SelectedCastingDevice.CreateCastingConnection();
-                        var error = await _casting.RequestStartCastingAsync(_video.GetAsCastingSource());
-                        if (error != CastingConnectionErrorStatus.Succeeded) ShowStatus("投屏未能开始，请检查设备连接。");
-                    }
-                    catch (Exception ex) when (ex is COMException or InvalidOperationException)
-                    { ShowStatus("暂时无法投屏，请重试。"); }
-                };
-            }
-            _castingPicker.Show(new Rect(20, 60, 100, 40));
+            var device = await VideoCastingDialog.ShowAsync(_root.XamlRoot);
+            if (device is null || _closed || _item?.IsVideo != true) return;
+            _casting?.Dispose();
+            _casting = device.CreateCastingConnection();
+            var error = await _casting.RequestStartCastingAsync(_video.GetAsCastingSource());
+            if (error != CastingConnectionErrorStatus.Succeeded) ShowStatus("投屏未能开始，请检查设备连接。");
         }
         catch (Exception ex) when (ex is COMException or InvalidOperationException)
-        { ShowStatus("暂时无法打开投屏设备，请稍后重试。"); }
+        { ShowStatus("暂时无法投屏，请重试。"); }
     }
 
     public void PauseVideo()
@@ -1244,13 +1260,24 @@ public sealed partial class ViewerWindow : Window
             if (e.Key == VirtualKey.Escape) { await RequestExitEditAsync(); e.Handled = true; }
             return;
         }
-        if (VisualTreeHelper.GetOpenPopupsForXamlRoot(_root.XamlRoot).Any(popup => popup.IsOpen && popup.Child is not ToolTip)) return;
+        if (VisualTreeHelper.GetOpenPopupsForXamlRoot(_root.XamlRoot).Any(popup => popup.IsOpen && popup.IsHitTestVisible && popup.Child is not ToolTip)) return;
         var focused = FocusManager.GetFocusedElement(_root.XamlRoot) as DependencyObject;
         for (var node = focused; node is not null; node = VisualTreeHelper.GetParent(node))
             if (node is TextBox or PasswordBox or RichEditBox or Slider or ComboBox or TextBlock { IsTextSelectionEnabled: true }) return;
         bool ctrl = Microsoft.UI.Input.InputKeyboardSource
             .GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
         if (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(CoreVirtualKeyStates.Down)) return;
+
+        bool shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+        for (var node = focused; node is not null; node = VisualTreeHelper.GetParent(node))
+            if (_item?.IsVideo != true && node is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase
+                && e.Key is VirtualKey.Space or VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down) return;
+        if (!ctrl && _item?.IsVideo == true && _videoInput.HandleKeyDown(e.Key, shift, e.KeyStatus.WasKeyDown))
+        {
+            e.Handled = true;
+            return;
+        }
+        if (shift) return;
 
         Func<Task>? action = null;
         if (ctrl && e.Key == VirtualKey.C && _item is not null) action = () => CopyAsync(_item.IsVideo != true, false);
@@ -1269,7 +1296,7 @@ public sealed partial class ViewerWindow : Window
                 VirtualKey.F2 => RenameAsync,
                 _ => null,
             };
-            if (e.Key == VirtualKey.F11) { ToggleFullscreen(); e.Handled = true; return; }
+            if (e.Key == VirtualKey.F) { if (!e.KeyStatus.WasKeyDown) ToggleFullscreen(); e.Handled = true; return; }
             if (e.Key == VirtualKey.Escape)
             {
                 if (_fullscreen) ToggleFullscreen();
@@ -1277,7 +1304,6 @@ public sealed partial class ViewerWindow : Window
                 e.Handled = true;
                 return;
             }
-            if (e.Key == VirtualKey.Space && _item?.IsVideo == true) { _video.TogglePlayPause(); e.Handled = true; return; }
         }
         if (action is not null) { e.Handled = true; await RunAsync(action); }
     }

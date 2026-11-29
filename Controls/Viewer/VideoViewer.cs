@@ -1,6 +1,7 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Gallery.Models;
 using Windows.Media.Casting;
 using Windows.Media.Core;
@@ -19,26 +20,39 @@ public sealed class VideoViewer : Grid
     private readonly MediaPlayer _player;
     private MediaSource? _source;
     private int _version;
+    private readonly Border _feedback;
+    private readonly TextBlock _feedbackText;
+    private readonly SymbolIcon _feedbackIcon;
+    private readonly DispatcherTimer _feedbackTimer = new() { Interval = TimeSpan.FromMilliseconds(1000) };
+    private Storyboard? _feedbackAnimation;
+    private bool _temporaryRate;
+
 
     public event Action<bool>? LoadingChanged;
     public event Action<string>? Failed;
     public event Action? PlaybackStateChanged;
     public event Action? PositionChanged;
     public event Action? DurationChanged;
+    public event Action? VolumeChanged;
+    internal event Action? SourceChanging;
 
     public VideoViewer()
     {
+        IsTabStop = true;
         Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         _player = new MediaPlayer
         {
             AutoPlay = true,
             Volume = 1,
         };
-        _player.MediaOpened += (_, _) => LoadingChanged?.Invoke(false);
+        _player.MediaOpened += (_, _) => RaiseOnUi(() => LoadingChanged?.Invoke(false));
         _player.MediaFailed += (_, args) =>
         {
-            LoadingChanged?.Invoke(false);
-            Failed?.Invoke(string.IsNullOrWhiteSpace(args.ErrorMessage) ? "系统解码器无法打开这个文件" : args.ErrorMessage);
+            RaiseOnUi(() =>
+            {
+                LoadingChanged?.Invoke(false);
+                Failed?.Invoke(string.IsNullOrWhiteSpace(args.ErrorMessage) ? "系统解码器无法打开这个文件" : args.ErrorMessage);
+            });
         };
         _player.PlaybackSession.PlaybackStateChanged += (_, _) => RaiseOnUi(PlaybackStateChanged);
         _player.PlaybackSession.PositionChanged += (_, _) => RaiseOnUi(PositionChanged);
@@ -55,6 +69,30 @@ public sealed class VideoViewer : Grid
         };
         _element.SetMediaPlayer(_player);
         Children.Add(_element);
+        _feedbackText = new TextBlock { Foreground = new SolidColorBrush(Microsoft.UI.Colors.White), FontSize = 16 };
+        _feedbackIcon = new SymbolIcon { Foreground = new SolidColorBrush(Microsoft.UI.Colors.White), VerticalAlignment = VerticalAlignment.Center };
+        var feedbackContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        feedbackContent.Children.Add(_feedbackIcon);
+        feedbackContent.Children.Add(_feedbackText);
+        _feedback = new Border
+        {
+            Child = feedbackContent,
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(210, 24, 24, 24)),
+            CornerRadius = new CornerRadius(6), Padding = new Thickness(16, 10, 16, 10),
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 28, 0, 0), IsHitTestVisible = false, Opacity = 0,
+        };
+        Children.Add(_feedback);
+        _feedbackTimer.Tick += (_, _) =>
+        {
+            _feedbackTimer.Stop();
+            _feedbackAnimation = new Storyboard();
+            var fade = new DoubleAnimation { To = 0, Duration = TimeSpan.FromMilliseconds(180) };
+            Storyboard.SetTarget(fade, _feedback);
+            Storyboard.SetTargetProperty(fade, "Opacity");
+            _feedbackAnimation.Children.Add(fade);
+            _feedbackAnimation.Begin();
+        };
     }
 
     public bool IsPlaying => _player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
@@ -84,8 +122,19 @@ public sealed class VideoViewer : Grid
 
     public double Volume
     {
-        get => _player.Volume;
-        set => _player.Volume = Math.Clamp(value, 0, 1);
+        get => _player.IsMuted ? 0 : _player.Volume;
+        set
+        {
+            _player.Volume = Math.Clamp(value, 0, 1);
+            _player.IsMuted = false;
+            VolumeChanged?.Invoke();
+        }
+    }
+
+    public void ToggleMute()
+    {
+        _player.IsMuted = !_player.IsMuted;
+        VolumeChanged?.Invoke();
     }
 
     /// <summary>解码后的画面尺寸；未打开时为 0。用于查看器底部的文件信息。</summary>
@@ -121,10 +170,52 @@ public sealed class VideoViewer : Grid
         }
         set
         {
-            try { _player.PlaybackSession.PlaybackRate = value; }
+            try
+            {
+                _player.PlaybackSession.PlaybackRate = value;
+                ShowFeedback($"▶▶  {value:0.##}× 播放", _temporaryRate);
+            }
             catch (ArgumentException) { }
             catch (InvalidOperationException) { }
         }
+    }
+
+    internal void SetTemporaryRateFeedback(bool active)
+    {
+        _temporaryRate = active;
+        if (active) ShowFeedback("▶▶▶  3× 倍速播放中", true);
+        else HideFeedback();
+    }
+
+    private void ShowFeedback(string text, bool persistent = false, Symbol? icon = null)
+    {
+        _feedbackTimer.Stop();
+        _feedbackAnimation?.Stop();
+        _feedbackText.Text = text;
+        _feedbackIcon.Visibility = icon.HasValue ? Visibility.Visible : Visibility.Collapsed;
+        if (icon.HasValue) _feedbackIcon.Symbol = icon.Value;
+        _feedback.Opacity = 1;
+        if (!persistent) _feedbackTimer.Start();
+        else
+        {
+            _feedbackAnimation = new Storyboard();
+            var pulse = new DoubleAnimation
+            {
+                From = 1, To = 0.55, AutoReverse = true,
+                RepeatBehavior = RepeatBehavior.Forever, Duration = TimeSpan.FromMilliseconds(450),
+            };
+            Storyboard.SetTarget(pulse, _feedback);
+            Storyboard.SetTargetProperty(pulse, "Opacity");
+            _feedbackAnimation.Children.Add(pulse);
+            _feedbackAnimation.Begin();
+        }
+    }
+
+    private void HideFeedback()
+    {
+        _feedbackTimer.Stop();
+        _feedbackAnimation?.Stop();
+        _feedback.Opacity = 0;
     }
 
     public CastingSource GetAsCastingSource() => _player.GetAsCastingSource();
@@ -161,6 +252,12 @@ public sealed class VideoViewer : Grid
         }
     }
 
+    internal void SetPlaying(bool playing)
+    {
+        if (playing) _player.Play();
+        else _player.Pause();
+    }
+
     public void Pause()
     {
         if (_player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing) _player.Pause();
@@ -168,13 +265,17 @@ public sealed class VideoViewer : Grid
 
     public void TogglePlayPause()
     {
-        if (_player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing) _player.Pause();
+        bool pause = IsPlaying;
+        if (pause) _player.Pause();
         else _player.Play();
+        if (!_temporaryRate) ShowFeedback(pause ? "暂停" : "播放", icon: pause ? Symbol.Pause : Symbol.Play);
     }
 
     /// <summary>暂停并释放文件句柄；删除/重命名/切页/关闭前调用。</summary>
     public void Clear()
     {
+        SourceChanging?.Invoke();
+        HideFeedback();
         _version++;
         try { _player.Pause(); } catch (InvalidOperationException) { }
         _element.Source = null;

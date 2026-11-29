@@ -19,6 +19,14 @@
                     </Setter.Value>
                 </Setter>
             </Style>
+            <Style x:Key="VideoVolumeFlyoutPresenterStyle"
+                   TargetType="FlyoutPresenter"
+                   BasedOn="{StaticResource DefaultFlyoutPresenterStyle}">
+                <Setter Property="Width" Value="54" />
+                <Setter Property="MinWidth" Value="54" />
+                <Setter Property="MaxWidth" Value="54" />
+                <Setter Property="Padding" Value="9,15,9,17" />
+            </Style>
             <DataTemplate x:Key="PhotoTileTemplate"><controls:PhotoTile /></DataTemplate>
             <DataTemplate x:Key="CatalogPhotoTileTemplate"><controls:CatalogPhotoTile /></DataTemplate>
             <!-- Photos Styles/CommandBarStyles.xaml：实际被图库引用的默认样式和覆盖；未引用的旧 Win10 OpenDownCommandBar 不加载。 -->

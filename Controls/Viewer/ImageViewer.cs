@@ -31,11 +31,14 @@ public sealed class ImageViewer : Grid
     private bool _ready, _viewRegistered;
     private Task _metadataRead = Task.CompletedTask;
     private bool _panning;
+    private Point? _dragStart;
+    private bool _draggingOut;
     private Point _lastPointer;
 
     public event Action<double>? ZoomChanged;
     public event Action<bool>? LoadingChanged;
     public event Action<string>? LoadFailed;
+    public event Action<string>? DragRejected;
     public bool IsAnimating { get; set; }
 
     public ImageViewer()
@@ -56,7 +59,7 @@ public sealed class ImageViewer : Grid
         PointerMoved += OnMove;
         PointerReleased += (_, _) => EndDrag();
         PointerCanceled += (_, _) => EndDrag();
-        PointerCaptureLost += (_, _) => _panning = false;
+        PointerCaptureLost += (_, _) => { _panning = false; _dragStart = null; };
         SizeChanged += (_, _) => UpdateViewport();
         Loaded += (_, _) =>
         {
@@ -263,14 +266,38 @@ public sealed class ImageViewer : Grid
         var point = e.GetCurrentPoint(this);
         if (!_ready || IsAnimating || !point.Properties.IsLeftButtonPressed ||
             !_state.ImageRect.Contains(point.Position.X, point.Position.Y)) return;
-        _panning = CapturePointer(e.Pointer);
-        _lastPointer = point.Position;
-        _state.Pan(0, 0);
+        if (_draggingOut || !CapturePointer(e.Pointer)) return;
+        if (_state.Scale <= _state.FitScale + 0.0001)
+            _dragStart = point.Position;
+        else
+        {
+            _panning = true;
+            _lastPointer = point.Position;
+            _state.Pan(0, 0);
+        }
         e.Handled = true;
     }
 
-    private void OnMove(object sender, PointerRoutedEventArgs e)
+    private async void OnMove(object sender, PointerRoutedEventArgs e)
     {
+        if (_dragStart is Point origin)
+        {
+            var current = e.GetCurrentPoint(this);
+            if (!current.Properties.IsLeftButtonPressed) { EndDrag(); return; }
+            if (Math.Abs(current.Position.X - origin.X) + Math.Abs(current.Position.Y - origin.Y) < 16) return;
+            var item = _item!;
+            int version = _sourceVersion;
+            EndDrag();
+            e.Handled = true;
+            _draggingOut = true;
+            try
+            {
+                await PhotoDragSource.StartAsync(this, current, new[] { item },
+                    message => DragRejected?.Invoke(message), () => version == _sourceVersion && IsLoaded);
+            }
+            finally { _draggingOut = false; }
+            return;
+        }
         if (!_panning) return;
         var point = e.GetCurrentPoint(this).Position;
         _state.Pan(point.X - _lastPointer.X, point.Y - _lastPointer.Y);
@@ -282,6 +309,7 @@ public sealed class ImageViewer : Grid
     private void EndDrag()
     {
         _panning = false;
+        _dragStart = null;
         ReleasePointerCaptures();
     }
 }
