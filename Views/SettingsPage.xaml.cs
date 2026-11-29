@@ -1178,7 +1178,8 @@ public sealed partial class SettingsPage : UserControl
                 break;
             }
         }
-        if (OpenModeBox.SelectedIndex < 0) OpenModeBox.SelectedIndex = 1;
+        if (OpenModeBox.SelectedIndex < 0)
+            OpenModeBox.SelectedItem = OpenModeBox.Items.OfType<ComboBoxItem>().First(item => Equals(item.Tag, "default"));
         _openModeSyncing = false;
         UpdateOpenProgramState();
     }

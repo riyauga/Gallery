@@ -1,8 +1,8 @@
-# Gallery 1.6.0 分发说明
+# Gallery 1.6.1 分发说明
 
 ## 当前状态
 
-1.6.0 更新视频播放栏、键鼠交互、操作反馈、进度悬停时间和投屏设备选择，同时支持从图片详情与独立查看窗口拖出原图。业务与验证边界见 [视频支持](VIDEO_SUPPORT.md)、[外部查看](FILE_VIEWER.md) 和 [交互规范](UI_INTERACTION.md)。
+1.6.1 精简设置页文案并调整关于页排版；主题与选择下拉按钮恢复原生内容自适应宽度，移除三段等距和手动测宽方案。外部打开方式移除单独的照片协议入口，旧 `open_mode=photos` 在加载时转换为系统默认程序。业务与样式合同见 [外部查看](FILE_VIEWER.md) 和 [交互规范](UI_INTERACTION.md)。
 
 数据库仍为 v12，资料库分享格式仍为 v2。分发不包含个人图库、识别模型或开发验证入口。视频反复全屏后的原图异常尚未确认根因，本次结构修正与沙箱验证范围保留在视频专题，不作为已验收效果。
 
@@ -18,7 +18,7 @@ ImageSharp 仍有 8 条已知公告，涉及 GIF、TIFF、ICC 和直方图处理
 
 使用 PowerShell 7 执行 `pwsh -NoProfile -File tools/package-release.ps1`（脚本使用 .NET 的 `Path.GetRelativePath`，不兼容 Windows PowerShell 5）。不采用要求新构建许可证的 ImageSharp 3.2.0；保留旧版的许可条款和风险说明。上述 8 条告警按用户授权通过 `NuGetAuditSuppress` 定向屏蔽，其他告警仍视为失败；构建无警告不代表旧版安全问题已修复。开发验证构建禁止用于 Release。
 
-中间产物只放仓库 `obj`，完成或失败后清理。交付程序只写 `bin/Debug/net9.0-windows10.0.19041.0/win-x64`；该目录下 `dist` 保存 `Gallery-1.6.0-setup.exe`、`Gallery-1.6.0-win-x64.zip`、`update-manifest.json` 和更新说明。不再使用旧文档中向 C: 临时目录发布的流程。
+中间产物只放仓库 `obj`，完成或失败后清理。交付程序只写 `bin/Debug/net9.0-windows10.0.19041.0/win-x64`；该目录下 `dist` 保存 `Gallery-1.6.1-setup.exe`、`Gallery-1.6.1-win-x64.zip`、`update-manifest.json` 和更新说明。不再使用旧文档中向 C: 临时目录发布的流程。
 
 每次发布只上传安装包、免安装 ZIP、更新清单和 `Gallery-<版本>-catalog.zip`。打包脚本调用 `tools/export-catalog.py`，以 SQLite 只读快照导出当前 v11／v12 资料库的 v2 分享 ZIP，根目录为分享 JSON 和 `assets/`，不再复制旧来源目录；数据库本身、图库媒体与个人设置均不导出。资料库不写入程序文件清单。脚本需要本机 Python 3（仅发布工具使用，不作为用户运行依赖）。
 
@@ -26,7 +26,7 @@ PixAI 模型不再逐版生成或上传，README 与 Release 公告使用[固定
 
 使用干净临时发布目录生成 `application-files.json`，安装器逐项接收同一清单，ZIP 只打包该目录。禁止开发工具、测试、PDB、许可证、个人配置、数据库、日志、样例、用户资料库和模型。正式交付应以生成包的内容为准，不能直接压缩旧增量构建目录。
 
-安装版为当前用户安装到 `%LOCALAPPDATA%/Programs/Gallery`；ZIP 为单层 `Gallery-1.6.0/`。`distribution-kind.txt` 明确记录 installed 或 portable，不以安装路径猜测。运行依赖、图标、已获项目所有者分发许可的 Photos Fluent Icons 字体、用户指南、第三方说明及浏览器扩展属于程序内容。
+安装版为当前用户安装到 `%LOCALAPPDATA%/Programs/Gallery`；ZIP 为单层 `Gallery-1.6.1/`。`distribution-kind.txt` 明确记录 installed 或 portable，不以安装路径猜测。运行依赖、图标、已获项目所有者分发许可的 Photos Fluent Icons 字体、用户指南、第三方说明及浏览器扩展属于程序内容。
 
 ## 应用内更新合同
 
@@ -47,6 +47,13 @@ PixAI 模型不再逐版生成或上传，README 与 Release 公告使用[固定
 正式版无验收命令和替身识别器。必要故障记录写 `fault.log`，单文件达到 2 MiB 后轮转，仅保留一份旧日志；不记录异常消息、密钥、完整路径、配置或图片内容。旧 `crash.log` 和开发诊断文件不再由正式版生成。开发验证仅通过显式 `EnableDevelopmentVerification=true` 构建，源码入口在 `Development/`，不进入分发包。
 
 ## 验证边界
+
+### 1.6.1 交付验证（2026-11-29）
+
+- Debug 构建 0 警告、0 错误；正式主程序与更新助手按警告即错误构建成功，主程序、助手及安装器文件版本均为 1.6.1.0。
+- 安装包 91,741,226 字节、免安装 ZIP 128,786,688 字节；清单版本、大小和 SHA-256 一致。ZIP 共 730 个条目、628 个文件，解压 322,871,724 字节，逐项与程序清单和交付目录一致；未包含个人数据、模型或临时验证入口。
+- 当版资料库为 v2 分享快照，189 部作品、8,252 个角色、1 张背景图，5 个文件、解压 2,940,390 字节。固定模型下载链接返回 200。
+- 设置配置兼容及关于页曾完成隔离检查；最终下拉方案恢复原生模板并清理宽度约束，构建已验证，最终实际观感、100% 显示环境、完整键盘输入链路及真实安装更新闭环未重新验证。三段等距适配的沙箱记录不作为最终方案验收证据。
 
 ### 1.6.0 交付验证（2026-11-29）
 

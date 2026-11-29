@@ -247,3 +247,8 @@
 | 切页 | 30ms 淡出 + 20ms 淡入 | `UnifiedGalleryPage.cs` |
 
 参数来自当时的本机 Photos 取证；实现与数值漂移时回到源码核对，不把参考表当成本项目能力清单。
+
+### 下拉控件内部排版
+
+- 主题下拉与 SelectionDropDown 沿用 Windows“照片”设置页的原生 DropDownButton 用法：当前文字与箭头自然撑开容器，不设置额外固定宽度、最小宽度、伸展布局或手动测宽。内部 Padding、文字与箭头间距沿用系统模板；三段12 DIP等距方案已废弃。
+- SelectionDropDown 只负责选项、选中状态和单选菜单，不重写原生模板。原生 ComboBox 保留系统排版与表单宿主布局，不再附加 DropDownSpacing 适配。示例：`<controls:SelectionDropDown />`。

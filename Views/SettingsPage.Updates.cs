@@ -29,7 +29,7 @@ public sealed partial class SettingsPage
 
     private void InitializeUpdates()
     {
-        AppVersionText.Text = "当前版本 " + UpdateService.CurrentVersion;
+        AppVersionText.Text = UpdateService.CurrentVersion;
         AutoUpdateToggle.IsOn = AppService.Settings.Settings.check_updates_on_start;
         RefreshUpdateNotification();
         try

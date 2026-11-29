@@ -22,7 +22,7 @@ public static class HistoryCleanupDialog
 
     public static async Task<HistoryCleanupChoice?> ShowAsync(XamlRoot root, int defaultDays)
     {
-        var keep = new SelectionDropDown { MinWidth = 170, HorizontalAlignment = HorizontalAlignment.Left };
+        var keep = new SelectionDropDown();
         foreach (var (days, text) in Presets)
             keep.Items.Add(new ComboBoxItem { Content = text, Tag = days.ToString() });
         var selected = Array.FindIndex(Presets, preset => preset.Days == defaultDays);

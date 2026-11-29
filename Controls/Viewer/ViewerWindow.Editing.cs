@@ -211,7 +211,7 @@ public sealed partial class ViewerWindow
         bool sourceIsJpeg = Path.GetExtension(path).ToLowerInvariant() is ".jpg" or ".jpeg" or ".jfif" or ".jpe";
         var qualityLabel = new TextBlock();
         var quality = new Slider { Minimum = 10, Maximum = 100, Value = sourceIsJpeg ? 80 : 100, StepFrequency = 1, MinWidth = 200 };
-        var format = new SelectionDropDown { MinWidth = 110 };
+        var format = new SelectionDropDown();
         foreach (var formatName in new[] { "JPG", "PNG", "BMP", "TIFF" }) format.Items.Add(formatName);
         format.SelectedIndex = sourceIsJpeg ? 0 : 1;
         var currentDimensions = new TextBlock { Text = $"{width} x {height} 像素", HorizontalAlignment = HorizontalAlignment.Right };

@@ -291,23 +291,12 @@ public static class FileActions
     /// <summary>详情面板「打开」按钮的文案。</summary>
     public static string OpenLabel() => "用别的程序打开";
 
-    /// <summary>openers.open_path：photos(ms-photos:) / openwith(ShellExecute verb) / custom / default。</summary>
-    public static void OpenImage(string path, string mode = "photos", string customExe = "")
+    /// <summary>openers.open_path：openwith(ShellExecute verb) / custom / default。</summary>
+    public static void OpenImage(string path, string mode = "default", string customExe = "")
     {
         path = Path.GetFullPath(path);
         switch (mode)
         {
-            case "photos":
-                try
-                {
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
-                        "ms-photos:viewer?fileName=" + Uri.EscapeDataString(path))
-                    { UseShellExecute = true });
-                    return;
-                }
-                catch (System.ComponentModel.Win32Exception) { /* 未注册则回退默认 */ }
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
-                return;
             case "openwith":
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path)
                 { UseShellExecute = true, Verb = "openas" }); // 系统「打开方式」

@@ -187,7 +187,6 @@
                         x:Name="ZoomPercentBox"
                         AutomationProperties.Name="缩放比例"
                         Height="32"
-                        MinWidth="92"
                         Margin="4,0"
                         VerticalAlignment="Center"
                         Background="#1AFFFFFF"

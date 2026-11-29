@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <!--
     设置页。
     照搬 photos 的 PhotosManager/Views/Pages/SettingsPage.xaml：
@@ -120,14 +120,13 @@
                     </ctc:SettingsCard>
 
                     <ctc:SettingsCard
-                        Description="只影响角色、作品的标签贴纸和评审页标签；搜索候选自动跟随输入语言，缺少对应语言名称时回退"
+                        Description="多语言标签的默认显示语言"
                         Header="标签显示">
                         <ctc:SettingsCard.HeaderIcon>
                             <FontIcon FontSize="16" Glyph="&#xE8D2;" />
                         </ctc:SettingsCard.HeaderIcon>
                         <controls:SelectionDropDown
                             x:Name="TagDisplayModeBox"
-                            MinWidth="180"
                             SelectionChanged="TagDisplayMode_SelectionChanged">
                             <ComboBoxItem Content="中文全名" Tag="zh_full" />
                             <ComboBoxItem Content="中文短名" Tag="zh_short" />
@@ -138,7 +137,7 @@
                     </ctc:SettingsCard>
 
                     <ctc:SettingsCard
-                        Description="详情面板显示 Danbooru 作者在作品下写的说明；没有说明的图片不占位"
+                        Description="详情面板是否显示作者发布配文"
                         Header="作者评论">
                         <ctc:SettingsCard.HeaderIcon>
                             <FontIcon FontSize="16" Glyph="&#xE8BD;" />
@@ -147,8 +146,8 @@
                     </ctc:SettingsCard>
 
                     <ctc:SettingsCard
-                        Description="敏感图片显示为清晰、模糊还是隐藏"
-                        Header="显示方式">
+                        Description="敏感图片显示方式"
+                        Header="敏感显示">
                         <ctc:SettingsCard.HeaderIcon>
                             <FontIcon FontSize="16" Glyph="&#xE7BA;" />
                         </ctc:SettingsCard.HeaderIcon>
@@ -181,7 +180,7 @@
                     </ctc:SettingsCard>
 
                     <ctc:SettingsCard
-                        Description="在搜索框下方显示最近搜索的词"
+                        Description="在搜索框下方显示搜索历史"
                         Header="显示搜索历史">
                         <ctc:SettingsCard.HeaderIcon>
                             <FontIcon FontSize="16" Glyph="&#xE81C;" />
@@ -219,8 +218,7 @@
                             <FontIcon FontSize="16" Glyph="&#xE8E5;" />
                         </ctc:SettingsCard.HeaderIcon>
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                            <controls:SelectionDropDown x:Name="OpenModeBox" MinWidth="140" SelectionChanged="OpenMode_SelectionChanged">
-                                <ComboBoxItem Content="照片" Tag="photos" />
+                            <controls:SelectionDropDown x:Name="OpenModeBox" SelectionChanged="OpenMode_SelectionChanged">
                                 <ComboBoxItem Content="系统默认程序" Tag="default" />
                                 <ComboBoxItem Content="每次选择程序" Tag="openwith" />
                                 <ComboBoxItem Content="指定程序" Tag="custom" />
@@ -242,7 +240,7 @@
 
                     <ctc:SettingsCard
                         Header="设为默认应用"
-                        Description="让图片和视频默认由 Gallery 打开；系统不允许程序直接改默认，需要在打开的设置页里确认">
+                        Description="设置文件默认打开方式">
                         <ctc:SettingsCard.HeaderIcon>
                             <FontIcon FontSize="16" Glyph="&#xE8B9;" />
                         </ctc:SettingsCard.HeaderIcon>
@@ -357,14 +355,13 @@
                     </ctc:SettingsCard>
 
                     <ctc:SettingsCard
-                        Description="清理历史时的默认保留范围；只删队列记录，不删文件"
+                        Description="设置文件审阅历史记录的保留时间范围"
                         Header="历史保留">
                         <ctc:SettingsCard.HeaderIcon>
                             <FontIcon FontSize="16" Glyph="&#xE81C;" />
                         </ctc:SettingsCard.HeaderIcon>
                         <controls:SelectionDropDown
                             x:Name="HistoryKeepBox"
-                            MinWidth="140"
                             SelectionChanged="HistoryKeep_SelectionChanged">
                             <ComboBoxItem Content="永久（不清理）" Tag="0" />
                             <ComboBoxItem Content="最近 7 天" Tag="7" />
@@ -488,7 +485,6 @@
                         </ctc:SettingsCard.HeaderIcon>
                         <controls:SelectionDropDown
                             x:Name="NsfwDeviceBox"
-                            MinWidth="120"
                             SelectionChanged="NsfwDevice_SelectionChanged">
                             <ComboBoxItem Content="自动" Tag="auto" />
                             <ComboBoxItem Content="CPU" Tag="cpu" />
@@ -526,7 +522,7 @@
                             <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                        Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
-                                       Text="PixAI 一次识别，写入所选标签。已有角色、作品只补空，类型追加。" />
+                                       Text="导入文件时使用AI模型自动处理出各类标签" />
                             <StackPanel Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2"
                                         Margin="0,12,0,0" Orientation="Horizontal" Spacing="24">
                                 <CheckBox x:Name="ImportTagCharacterCheck" Content="角色"
@@ -615,7 +611,7 @@
                                     <TextBlock VerticalAlignment="Center"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                                Style="{StaticResource CaptionTextBlockStyle}" Text="已有标签" />
-                                    <controls:SelectionDropDown x:Name="RescanWriteModeBox" MinWidth="180"
+                                    <controls:SelectionDropDown x:Name="RescanWriteModeBox"
                                                                 AutomationProperties.Name="重新识别时已有标签的处理方式"
                                                                 SelectionChanged="RescanWriteMode_SelectionChanged">
                                         <ComboBoxItem Content="只追加，不覆盖" Tag="append" />
@@ -731,13 +727,13 @@
                         </StackPanel>
                     </Border>
                     <ctc:SettingsCard Margin="0,12,0,0" Header="导出资料库"
-                        Description="把全部资料库包打包成一个压缩包；别人导入后得到相同的条目。不含个人设置和识别模型">
+                        Description="把全部资料库包打包成一个压缩包；别人导入后得到相同的条目。">
                         <Button x:Name="CatalogExportButton" Content="导出…" Click="CatalogExport_Click" />
                     </ctc:SettingsCard>
                     <TextBlock x:Name="CatalogExportStatus" TextWrapping="Wrap" Visibility="Collapsed"
                         Style="{StaticResource CaptionTextBlockStyle}" Margin="16,6,16,0" />
                     <ctc:SettingsCard Margin="0,12,0,0" Header="个人规则备份"
-                        Description="保存和恢复标签关联、显示设置、目录规则与历史整理决定；不随公共资料包共享">
+                        Description="备份标签关联、显示设置、目录规则等个性化规则">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Button x:Name="PersonalRulesImportButton" Content="导入个人备份" Click="PersonalRulesImport_Click" />
                             <Button x:Name="PersonalRulesExportButton" Content="导出个人备份" Click="PersonalRulesExport_Click" />
@@ -818,7 +814,6 @@
                     <TextBlock Margin="1,24,0,6" AutomationProperties.HeadingLevel="Level2" Style="{StaticResource BodyStrongTextBlockStyle}" Text="存储" />
 
                     <ctc:SettingsCard
-                        Description="清理后不影响图片和标签，下次浏览会重新生成"
                         Header="缩略图缓存">
                         <ctc:SettingsCard.HeaderIcon>
                             <FontIcon FontSize="16" Glyph="&#xE74D;" />
@@ -844,10 +839,8 @@
                     </ctc:SettingsCard>
                 </StackPanel>
                 <StackPanel x:Name="AboutSettingsPanel" MaxWidth="958" Margin="0,24,0,64" Spacing="12" Visibility="Collapsed">
-                    <TextBlock Text="Gallery" Style="{StaticResource TitleTextBlockStyle}" />
-                    <TextBlock x:Name="AppVersionText" />
+                    <TextBlock TextWrapping="Wrap" Style="{StaticResource TitleTextBlockStyle}"><Run Text="Gallery" /><Run Text="&#x2003;" FontSize="12" /><Run x:Name="AppVersionText" FontSize="14" FontWeight="Normal" /></TextBlock>
                     <ToggleSwitch x:Name="AutoUpdateToggle" Header="启动时检查更新" OnContent="已开启" OffContent="已关闭" Toggled="AutoUpdate_Toggled" />
-                    <TextBlock Text="开启后，每次启动检查一次。下载和安装前都会征求你的同意。" TextWrapping="Wrap" />
                     <Button x:Name="CheckUpdateButton" Content="检查更新" Click="CheckUpdate_Click" />
                     <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" />
                     <Button x:Name="UpdateDetailsButton" Content="查看新版变化" Visibility="Collapsed" Click="UpdateDetails_Click" />

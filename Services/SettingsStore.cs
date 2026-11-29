@@ -41,7 +41,7 @@ public sealed class AppSettings
     public int viewer_y { get; set; }
     public bool viewer_info_pane { get; set; }
     public bool recursive { get; set; } = true;
-    public string open_mode { get; set; } = "photos";
+    public string open_mode { get; set; } = "default";
     public string open_custom_exe { get; set; } = "";
     /// <summary>导入自动识别后要写入的标签类型；只影响待审核记录。</summary>
     public bool import_tag_character { get; set; } = true;
@@ -188,6 +188,7 @@ public sealed class SettingsStore
     private void Normalize()
     {
         var s = Settings;
+        if (s.open_mode == "photos") s.open_mode = "default";
         s.nsfw_blur_strength = Math.Clamp(s.nsfw_blur_strength, 0, 100);
         s.settings_section = s.settings_section is "general" or "library" or "archive" or "tags" or "sensitive" or "connection"
             ? s.settings_section : "general";

@@ -432,7 +432,7 @@ public sealed partial class SettingsPage
 
     private static SelectionDropDown DropDown((string Key, string Label)[] options, string selected)
     {
-        var box = new SelectionDropDown { HorizontalAlignment = HorizontalAlignment.Stretch };
+        var box = new SelectionDropDown();
         foreach (var entry in options)
         {
             var item = new ComboBoxItem { Content = entry.Label, Tag = entry.Key };
