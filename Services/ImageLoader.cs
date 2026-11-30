@@ -16,7 +16,7 @@ public enum ImagePriority { Preview, Visible, Prefetch }
 /// <summary>UI 线程使用的统一加载入口：两条后台工作槽、可见优先、分池缓存、192MiB 解码准入预算；毛玻璃只使用256像素底图。</summary>
 public static class ImageLoader
 {
-    private enum Purpose { Thumbnail, CompactThumbnail, ProtectedBase, ProtectedThumbnail, Preview, ReviewThumbnail, ReviewPreview }
+    private enum Purpose { Thumbnail, CompactThumbnail, ProtectedBase, ProtectedThumbnail, Preview, ReviewThumbnail, ReviewPreview, BatchReviewThumbnail }
     private readonly record struct Key(string Path, double Mtime, long Size, int Edge, int Blur, Purpose Purpose);
     public sealed record Pixels(byte[] Bytes, int Width, int Height);
     private sealed record Entry(Key Key, BitmapSource? Bitmap, Pixels? Pixels, long Bytes);
@@ -77,7 +77,7 @@ public static class ImageLoader
         _desired.UnionWith(_visible);
         foreach (var request in Requests.Values.ToArray())
         {
-            if (IsPreview(request.Key.Purpose) || request.Key.Purpose == Purpose.ReviewThumbnail || request.IndependentThumbnailUsers > 0) continue;
+            if (IsPreview(request.Key.Purpose) || request.Key.Purpose is Purpose.ReviewThumbnail or Purpose.BatchReviewThumbnail || request.IndependentThumbnailUsers > 0) continue;
             if (!request.Running && (!_galleryActive || !_desired.Contains(request.Key.Path))) CancelQueued(request);
             else request.Priority = _visible.Contains(request.Key.Path) ? ImagePriority.Visible : ImagePriority.Prefetch;
         }
@@ -150,6 +150,14 @@ public static class ImageLoader
         return entry.Pixels!;
     }
 
+    /// <summary>批量审阅仅取 256px 小图，优先复用系统缓存／内嵌缩略图；保护处理仍在返回前完成。</summary>
+    public static async Task<Pixels> LoadBatchReviewPixelsAsync(PhotoItem item, int blur, CancellationToken token, ImagePriority priority)
+    {
+        if (IsHidden(item)) throw new OperationCanceledException();
+        var entry = await LoadEntryAsync(item, 256, blur, Purpose.BatchReviewThumbnail, priority, token, independentThumbnail: true);
+        return entry.Pixels!;
+    }
+
     private static bool IsPreview(Purpose purpose) => purpose is Purpose.Preview or Purpose.ReviewPreview;
 
     private static async Task<BitmapSource> LoadAsync(PhotoItem item, int edge, int blur, Purpose purpose, ImagePriority priority, CancellationToken token, bool independentThumbnail = false)
@@ -170,7 +178,7 @@ public static class ImageLoader
             if (Cache.TryGetValue(key, out var cached)) { Touch(cached); _hits++; return cached.Value; }
             if (Requests.TryGetValue(key, out var existing))
             {
-                if ((IsPreview(purpose) || purpose is Purpose.ReviewThumbnail or Purpose.CompactThumbnail) &&
+                if ((IsPreview(purpose) || purpose is Purpose.ReviewThumbnail or Purpose.BatchReviewThumbnail or Purpose.CompactThumbnail) &&
                     existing.Cancellation.IsCancellationRequested)
                 {
                     try { await existing.Completion.Task.WaitAsync(token); }
@@ -209,6 +217,7 @@ public static class ImageLoader
             if (--request.Users == 0 && !request.Completion.Task.IsCompleted)
             {
                 if (!request.Running) CancelQueued(request);
+                // 批量小图已开始生成时允许完成磁盘／像素缓存，滚回后可加入同一任务。
                 else if (IsPreview(purpose) || purpose is Purpose.ReviewThumbnail or Purpose.CompactThumbnail) request.Cancellation.Cancel();
             }
         }
@@ -264,7 +273,7 @@ public static class ImageLoader
             var key = request.Key;
             Pixels pixels;
             var compact = key.Purpose == Purpose.CompactThumbnail;
-            if (key.Purpose == Purpose.ProtectedThumbnail || (compact || key.Purpose == Purpose.ReviewThumbnail) && key.Blur > 0)
+            if (key.Purpose == Purpose.ProtectedThumbnail || (compact || key.Purpose is Purpose.ReviewThumbnail or Purpose.BatchReviewThumbnail) && key.Blur > 0)
             {
                 var baseEdge = compact ? ThumbnailService.CompactEdge : 256;
                 var baseKey = key with { Edge = baseEdge, Blur = 0, Purpose = Purpose.ProtectedBase };
@@ -273,7 +282,8 @@ public static class ImageLoader
                 {
                     if (!BaseLoads.TryGetValue(baseKey, out var loading))
                     {
-                        _baseReads++; loading = Task.Run(() => ReadPixelsAsync(request.Item, baseEdge, true, CancellationToken.None, compact));
+                        _baseReads++; loading = Task.Run(() => ReadPixelsAsync(request.Item, baseEdge, true, CancellationToken.None, compact,
+                            key.Purpose == Purpose.BatchReviewThumbnail));
                         BaseLoads.Add(baseKey, loading);
                     }
                     try { pixels = await loading; Store(new Entry(baseKey, null, pixels, pixels.Bytes.LongLength)); }
@@ -281,11 +291,13 @@ public static class ImageLoader
                 }
                 var source = pixels; pixels = await Task.Run(() => Blur(source, key.Blur));
             }
-            else pixels = await Task.Run(() => ReadPixelsAsync(request.Item, key.Edge, compact || key.Purpose is Purpose.Thumbnail or Purpose.ReviewThumbnail, request.Cancellation.Token, compact));
+            else pixels = await Task.Run(() => ReadPixelsAsync(request.Item, key.Edge,
+                compact || key.Purpose is Purpose.Thumbnail or Purpose.ReviewThumbnail or Purpose.BatchReviewThumbnail,
+                request.Cancellation.Token, compact, key.Purpose == Purpose.BatchReviewThumbnail));
             _decodeMs += watch.ElapsedMilliseconds;
             request.Cancellation.Token.ThrowIfCancellationRequested(); watch.Restart();
             Entry result;
-            if (key.Purpose is Purpose.ReviewThumbnail or Purpose.ReviewPreview)
+            if (key.Purpose is Purpose.ReviewThumbnail or Purpose.BatchReviewThumbnail or Purpose.ReviewPreview)
                 result = new Entry(key, null, pixels, pixels.Bytes.LongLength);
             else
             {
@@ -309,7 +321,7 @@ public static class ImageLoader
             request.Cancellation.Dispose(); SchedulePump(); WorkCompleted?.Invoke();
         }
     }
-    private static async Task<Pixels> ReadPixelsAsync(PhotoItem item, int edge, bool thumbnail, CancellationToken token, bool compact = false)
+    private static async Task<Pixels> ReadPixelsAsync(PhotoItem item, int edge, bool thumbnail, CancellationToken token, bool compact = false, bool review = false)
     {
         string path = item.FullPath;
         var scanner = AppService.Scanner;
@@ -325,14 +337,16 @@ public static class ImageLoader
         else if (thumbnail && scanner is not null)
         {
             double mtime = item.ModifiedAtUnix ?? StoreService.ToUnixSeconds(File.GetLastWriteTimeUtc(path));
-            var destination = scanner.Thumbs.CachePath(path, mtime, item.FileSize, edge, compact);
+            var destination = review ? scanner.Thumbs.ReviewCachePath(path, mtime, item.FileSize)
+                : scanner.Thumbs.CachePath(path, mtime, item.FileSize, edge, compact);
             var smaller = edge == 256 ? scanner.Thumbs.Get(path, mtime, item.FileSize) : null;
             if (File.Exists(destination)) path = destination;
             else if (smaller is not null) path = smaller;
             else
             {
                 token.ThrowIfCancellationRequested(); Interlocked.Increment(ref _builds);
-                path = scanner.Thumbs.GetOrBuild(path, mtime, item.FileSize, edge, compact) ?? path;
+                path = (review ? await scanner.Thumbs.GetOrBuildReviewAsync(path, mtime, item.FileSize, token)
+                    : scanner.Thumbs.GetOrBuild(path, mtime, item.FileSize, edge, compact)) ?? path;
             }
         }
         try { return await DecodePixelsAsync(path, edge, token); }

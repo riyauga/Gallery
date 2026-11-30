@@ -58,6 +58,9 @@ public sealed class ThumbnailService
         return File.Exists(p) ? p : null;
     }
 
+    internal string ReviewCachePath(string src, double mtime, long size)
+        => Path.ChangeExtension(CachePath(src, mtime, size, 256), ".review.webp");
+
     /// <summary>取缓存；缺失则生成。失败返回 null。</summary>
     public string? GetOrBuild(string src, double mtime, long size, int edge = CacheEdge, bool compact = false)
     {
@@ -69,6 +72,45 @@ public sealed class ThumbnailService
             data = BuildThumbBytes(standard, edge, CompactQuality);
         data ??= BuildThumbBytes(src, edge, compact ? CompactQuality : _quality);
         if (data is null) return null;
+        return WriteCache(dest, data);
+    }
+
+    /// <summary>批量审阅固定小图：已有应用缓存 → 系统缓存／内嵌图 → 从源文件生成。</summary>
+    public async Task<string?> GetOrBuildReviewAsync(string src, double mtime, long size, CancellationToken token)
+    {
+        const int edge = 256;
+        var dest = ReviewCachePath(src, mtime, size);
+        if (File.Exists(dest)) return dest;
+        var ordinary = CachePath(src, mtime, size, edge);
+        if (File.Exists(ordinary)) return ordinary;
+        if (Get(src, mtime, size) is { } standard) return standard;
+        byte[]? data = null;
+        try
+        {
+            var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(src).AsTask(token);
+            using var thumbnail = await file.GetThumbnailAsync(Windows.Storage.FileProperties.ThumbnailMode.PicturesView,
+                edge, Windows.Storage.FileProperties.ThumbnailOptions.ReturnOnlyIfCached
+                    | Windows.Storage.FileProperties.ThumbnailOptions.ResizeThumbnail).AsTask(token);
+            if (thumbnail is { Size: > 0, Type: Windows.Storage.FileProperties.ThumbnailType.Image })
+            {
+                using var input = thumbnail.AsStreamForRead();
+                data = BuildThumbBytes(input, edge, _quality);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        {
+            // 此来源不可用时按同一请求从原图生成，不另行重试。
+        }
+        token.ThrowIfCancellationRequested();
+        data ??= BuildThumbBytes(src, edge, _quality);
+        token.ThrowIfCancellationRequested();
+        if (data is null) return null;
+        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+        return WriteCache(dest, data);
+    }
+
+    internal static string? WriteCache(string dest, byte[] data)
+    {
         var tmp = dest + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
@@ -203,12 +245,22 @@ public sealed class ThumbnailService
     {
         try
         {
+            using var input = File.OpenRead(src);
+            return BuildThumbBytes(input, edge, quality);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    private static byte[]? BuildThumbBytes(Stream input, int edge, int quality)
+    {
+        try
+        {
             using var image = SixLabors.ImageSharp.Image.Load(new DecoderOptions
             {
                 Configuration = ThumbnailConfiguration,
                 TargetSize = new Size(edge * 2, edge * 2),
                 MaxFrames = 1,
-            }, src);
+            }, input);
             image.Mutate(ctx => ctx.AutoOrient());
             if (image.Width > edge || image.Height > edge)
             {

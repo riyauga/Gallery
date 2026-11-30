@@ -120,7 +120,7 @@ public sealed class ScannerService(StoreService store, AppSettings settings)
         }
 
         var excludeNorm = (exclude ?? []).Select(FileIdentity.PathKey).ToHashSet();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var n = 0;
 
         foreach (var dirpath in EnumerateDirs(root, res))
@@ -153,6 +153,8 @@ public sealed class ScannerService(StoreService store, AppSettings settings)
                     var mtime = ToUnix(stat.LastWriteTimeUtc);
                     var known = store.QueryOne(
                         "SELECT id,size,mtime FROM images WHERE root_id=$r AND rel_path=$p",
+                        ("$r", rootId), ("$p", rel)) ?? store.QueryOne(
+                        "SELECT id,size,mtime FROM images WHERE root_id=$r AND rel_path=$p COLLATE GALLERY_PATH",
                         ("$r", rootId), ("$p", rel));
                     ImageMeta? meta = null;
                     VideoMeta? video = null;

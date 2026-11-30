@@ -478,7 +478,7 @@
                     </Border>
 
                     <ctc:SettingsCard
-                        Description="自动：先用显卡，跑不通回退 CPU"
+                        Description="自动优先使用高性能显卡（独显优先），不可用时使用 CPU"
                         Header="识别设备">
                         <ctc:SettingsCard.HeaderIcon>
                             <FontIcon FontSize="16" Glyph="&#xE945;" />

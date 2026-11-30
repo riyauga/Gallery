@@ -310,6 +310,8 @@ public sealed partial class StoreService : IDisposable
         var key = FileIdentity.IdentityOf(absPath);
         ImageRow? row = QueryOne(
             "SELECT * FROM images WHERE root_id=$r AND rel_path=$p",
+            ("$r", rootId), ("$p", relPath)) ?? QueryOne(
+            "SELECT * FROM images WHERE root_id=$r AND rel_path=$p COLLATE GALLERY_PATH",
             ("$r", rootId), ("$p", relPath));
 
         // 1) 文件身份优先：同卷移动/改名后仍能认出
@@ -380,6 +382,19 @@ public sealed partial class StoreService : IDisposable
             var id = Convert.ToInt32(cmd.ExecuteScalar());
             Exec($"UPDATE images SET image_uuid='{Guid.NewGuid()}',file_key='{Esc(key)}' WHERE id={id}");
             return (id, true);
+        }
+
+        // 同一路径仅大小写变化时沿用图片身份，并同步磁盘枚举得到的拼写。
+        if (row.RootId == rootId && !string.Equals(row.RelPath, relPath, StringComparison.Ordinal)
+            && string.Equals(row.RelPath, relPath, StringComparison.OrdinalIgnoreCase))
+        {
+            using var pathUpdate = _conn.CreateCommand();
+            pathUpdate.CommandText = "UPDATE images SET rel_path=$p,dir_rel=$d,name=$n WHERE id=$i";
+            pathUpdate.Parameters.AddWithValue("$p", relPath);
+            pathUpdate.Parameters.AddWithValue("$d", dirRel);
+            pathUpdate.Parameters.AddWithValue("$n", name);
+            pathUpdate.Parameters.AddWithValue("$i", row.Id);
+            pathUpdate.ExecuteNonQuery();
         }
 
         // 4) 已存在：变化才更新体积类字段
@@ -2458,12 +2473,21 @@ public sealed partial class StoreService : IDisposable
 
     /// <summary>照搬 store.py all_tags：全量标签 + 别名 + 词库补充（tag_profiles）。</summary>
     [MethodImpl(MethodImplOptions.Synchronized)]
-    public List<TagInfo> AllTags()
+    public List<TagInfo> AllTags() => ReadTags(null);
+
+    private List<TagInfo> ReadTags((string Category, string Name)[]? requested)
     {
+        var filter = requested is null ? "" : """
+             WHERE (COALESCE(t.category,'custom'),t.name COLLATE BINARY) IN
+             (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each($requested))
+            """;
+        var requestedJson = requested is null ? null : JsonSerializer.Serialize(requested.Select(pair => new[] { pair.Category, pair.Name }));
         var aliases = new Dictionary<int, List<string>>();
         using (var cmd = _conn.CreateCommand())
         {
-            cmd.CommandText = "SELECT tag_id,alias FROM tag_aliases ORDER BY alias";
+            cmd.CommandText = requested is null ? "SELECT tag_id,alias FROM tag_aliases ORDER BY alias"
+                : "SELECT a.tag_id,a.alias FROM tag_aliases a JOIN tags t ON t.id=a.tag_id" + filter + " ORDER BY a.alias";
+            if (requestedJson is not null) cmd.Parameters.AddWithValue("$requested", requestedJson);
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
@@ -2480,7 +2504,7 @@ public sealed partial class StoreService : IDisposable
         {
             cmd.CommandText =
                 "SELECT t.id,t.name,t.color,COALESCE(t.category,'custom')," +
-                "(SELECT COUNT(*) FROM image_tags it WHERE it.tag_id=t.id) AS c," +
+                (requested is null ? "(SELECT COUNT(*) FROM image_tags it WHERE it.tag_id=t.id) AS c," : "0 AS c,") +
                 "CASE WHEN personal.zh IS NOT NULL THEN COALESCE(e.zh,'') ELSE COALESCE(p.zh,'') END," +
                 "CASE WHEN personal.en IS NOT NULL THEN COALESCE(e.en,'') ELSE COALESCE(p.en,'') END,COALESCE(p.entity_key,'')," +
                 "COALESCE(e.identity_key,''),COALESCE(e.game_key,'')," +
@@ -2489,7 +2513,8 @@ public sealed partial class StoreService : IDisposable
                 "LEFT JOIN catalog_effective_entities e ON e.entity_key=p.entity_key " +
                 "LEFT JOIN catalog_personal_entries personal ON personal.kind=e.kind AND personal.key=CASE WHEN e.kind='work' THEN e.game_key ELSE e.identity_key END " +
                 "LEFT JOIN tag_identities ti ON ti.tag_id=t.id " +
-                "ORDER BY t.name COLLATE NOCASE";
+                filter + " ORDER BY t.name COLLATE NOCASE";
+            if (requestedJson is not null) cmd.Parameters.AddWithValue("$requested", requestedJson);
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
@@ -2601,7 +2626,8 @@ public sealed partial class StoreService : IDisposable
     public Dictionary<(string Category, string Name), string> ResolveTagLabels(IEnumerable<(string Category, string Name)> names)
     {
         var requested = names.Distinct().ToArray();
-        var known = AllTags().ToLookup(tag => (tag.Category, tag.Name));
+        if (requested.Length == 0) return [];
+        var known = ReadTags(requested).ToLookup(tag => (tag.Category, tag.Name));
         var mode = TagDisplayState.GlobalMode(_conn);
         var tags = requested.Select(key => known[key].Count() == 1 ? known[key].Single()
             : new TagInfo { Id = 0, Category = key.Category, Name = key.Name,

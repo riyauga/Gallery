@@ -27,6 +27,7 @@ public sealed class Db : IDisposable
         try
         {
             Connection.CreateCollation("GALLERY_NATURAL", (a, b) => NaturalSort.CompareNames(a ?? "", b ?? ""));
+            Connection.CreateCollation("GALLERY_PATH", (a, b) => StringComparer.OrdinalIgnoreCase.Compare(a, b));
             Exec("PRAGMA busy_timeout=10000");
             if (readOnly) return;
             EnsureSchema();

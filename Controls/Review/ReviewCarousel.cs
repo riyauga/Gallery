@@ -1,5 +1,7 @@
 ﻿using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Security.Cryptography;
+using System.Text;
 using Gallery.Models;
 using Gallery.Services;
 using Microsoft.UI.Xaml;
@@ -9,6 +11,7 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.Web.WebView2.Core;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats.Jpeg;
+using SixLabors.ImageSharp.Formats.Webp;
 using SixLabors.ImageSharp.PixelFormats;
 using Windows.Foundation;
 using Windows.Graphics.Imaging;
@@ -33,8 +36,11 @@ internal sealed class ReviewCarousel : Grid
     private readonly HashSet<int> _revealed = [];
     private IReadOnlyList<StoreService.PendingIngestRow> _rows = [];
     private CancellationTokenSource? _loading;
-    private CancellationTokenSource? _prefetch;
-    private IReadOnlyList<StoreService.PendingIngestRow>? _prefetchedRows;
+    private readonly Dictionary<int, (string Key, CancellationTokenSource Stop)> _batchLoads = [];
+    private readonly Dictionary<int, string> _sentBatchCards = [];
+    private int _batchSnapshotGeneration = -1;
+    private readonly string _batchDisplayDirectory = Path.Combine(AppPaths.ThumbCacheDir, "review-display");
+    private const string BatchImageOrigin = "https://review-cache.gallery/";
     private readonly Dictionary<(string Path, long Size, long Modified), Task<PhotoItem>> _metadata = [];
     private bool _publishQueued;
     private readonly HashSet<string> _placeholderLoading = [];
@@ -48,7 +54,6 @@ internal sealed class ReviewCarousel : Grid
     private readonly HashSet<int> _analyzing = [];
     /// <summary>按记录缓存「模型是否处理过这张」，payload 引用不变就不重解析。</summary>
     private readonly Dictionary<int, (string Payload, bool Analyzed)> _analysisCache = [];
-    private int _gridFirst, _gridLast = 35;
     private string _gridSize = "medium";
     private string? _tagTool;
     private string _tagLabel = "";
@@ -189,6 +194,8 @@ internal sealed class ReviewCarousel : Grid
             if (_browser.Parent is null) Children.Insert(0, _browser);
             await _browser.EnsureCoreWebView2Async(environment);
             var core = _browser.CoreWebView2;
+            Directory.CreateDirectory(_batchDisplayDirectory);
+            core.SetVirtualHostNameToFolderMapping("review-cache.gallery", _batchDisplayDirectory, CoreWebView2HostResourceAccessKind.DenyCors);
             await core.AddScriptToExecuteOnDocumentCreatedAsync(TextSelectionBehavior.WebScript);
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
@@ -220,16 +227,12 @@ internal sealed class ReviewCarousel : Grid
     public void SetItems(IReadOnlyList<StoreService.PendingIngestRow> rows, int index)
     {
         _deferImages = false;
+        var rowsChanged = !ReferenceEquals(_rows, rows);
         var order = rows.Select(row => row.Id).ToArray();
         if (!_rowOrder.SequenceEqual(order)) { ++_viewGeneration; _rowOrder = order; }
         _rows = rows;
         _index = rows.Count == 0 ? 0 : Math.Clamp(index, 0, rows.Count - 1);
-        if (_active && !ReferenceEquals(_prefetchedRows, rows))
-        {
-            _prefetchedRows = rows;
-            PrunePreviews(rows);
-            StartPrefetch(rows);
-        }
+        if (_active && rowsChanged) PrunePreviews(rows);
         PublishState();
         StartLoads();
         if (_batchMode && rows.Count > 0 && _previews.GetValueOrDefault(rows[_index].Id)?.Item is { } item)
@@ -246,7 +249,8 @@ internal sealed class ReviewCarousel : Grid
         {
             _deferImages = false;
             _batchMode = enabled;
-            _gridFirst = 0; _gridLast = 35;
+            _batchSnapshotGeneration = -1;
+            foreach (var request in _batchLoads.Values.ToArray()) request.Stop.Cancel();
             _clearAllowed = false;
             _loading?.Cancel();
         }
@@ -331,27 +335,6 @@ internal sealed class ReviewCarousel : Grid
         }, Json));
     }
 
-    /// <summary>某张卡片目前在页面坐标里的位置（不滚动、不等布局）；卡片还没建出来时返回 null。</summary>
-    public Windows.Foundation.Rect? CardBox(int id)
-    {
-        var index = -1;
-        for (var i = 0; i < _rowOrder.Length; i++)
-            if (_rowOrder[i] == id) { index = i; break; }
-        // 卡片尺寸和网页 gridGeometry() 同一套算法，这里只做换算，不改动网页布局。
-        var width0 = _browser.ActualWidth;
-        if (index < 0 || width0 <= 0) return null;
-        const double gap = 12, pad = 12;
-        var target = _gridSize switch { "small" => 152, "large" => 296, "xlarge" => 412, _ => 212 };
-        var cols = Math.Max(1, (int)Math.Floor((width0 - 2 * pad + gap) / target));
-        var width = (width0 - 2 * pad - gap * (cols - 1)) / cols;
-        var height = Math.Max(115, width * .72 + 28);
-        var origin = ViewportOrigin();
-        var left = (index % cols) * (width + gap);
-        var top = (index / cols) * (height + gap) + pad;
-        return new Windows.Foundation.Rect(origin.X + left, origin.Y + top, width, height);
-    }
-
-    /// <summary>左栏卡片区的位置换算：网页坐标加这个偏移才是页面坐标。</summary>
     public Windows.Foundation.Point ViewportOrigin()
     {
         try
@@ -368,20 +351,20 @@ internal sealed class ReviewCarousel : Grid
         if (!_ready || !_active || rays.Count == 0) return;
         var origin = ViewportOrigin();
         var local = rays.Select(ray => ray with { X1 = ray.X1 - origin.X, Y1 = ray.Y1 - origin.Y }).ToArray();
-        PostToWeb(JsonSerializer.Serialize(new { type = "flyTagApply", rays = local }, Json));
+        PostToWeb(JsonSerializer.Serialize(new { type = "flyTagApply", viewGeneration = _viewGeneration, rays = local }, Json));
     }
 
-    /// <summary>「清除」的收尾动画：这些标签在卡片上就地出现，再一起飞向落点缩小消失。坐标同样是页面坐标。</summary>
+    /// <summary>「清除」的收尾动画：网页按记录 ID 定位卡片；可选落点为页面坐标，未指定时在卡片原地缩没。</summary>
     public void FlyTagScatter(IReadOnlyList<ScatterRay> rays)
     {
         if (!_ready || !_active || rays.Count == 0) return;
         var origin = ViewportOrigin();
-        var local = rays.Select(ray => ray with { X1 = ray.X1 - origin.X, Y1 = ray.Y1 - origin.Y, X2 = ray.X2 - origin.X, Y2 = ray.Y2 - origin.Y }).ToArray();
-        PostToWeb(JsonSerializer.Serialize(new { type = "flyTagScatter", rays = local }, Json));
+        var local = rays.Select(ray => ray with { X2 = ray.X2 - origin.X, Y2 = ray.Y2 - origin.Y }).ToArray();
+        PostToWeb(JsonSerializer.Serialize(new { type = "flyTagScatter", viewGeneration = _viewGeneration, rays = local }, Json));
     }
 
-    /// <summary>从卡片飞向落点的一组标签。</summary>
-    public sealed record ScatterRay(IReadOnlyList<string> Labels, double X1, double Y1, double X2, double Y2, string Bg, string Border, string Ink);
+    /// <summary>从指定卡片飞向可选落点的一组标签；卡片位置由网页计算。</summary>
+    public sealed record ScatterRay(int Id, IReadOnlyList<string> Labels, double? X2, double? Y2, string Bg, string Border, string Ink);
 
     /// <summary>批量移除时某张卡片上被拿掉的标签；落点统一是工作台那颗标签。</summary>
     public sealed record DetachRay(int Id, string Label, string Bg, string Border, string Ink);
@@ -396,7 +379,7 @@ internal sealed class ReviewCarousel : Grid
         var origin = ViewportOrigin();
         PostToWeb(JsonSerializer.Serialize(new
         {
-            type = "flyTagDetach",
+            type = "flyTagDetach", viewGeneration = _viewGeneration,
             target = new { x = target.X - origin.X, y = target.Y - origin.Y },
             rays = rays.Select(ray => new { id = ray.Id, label = ray.Label, bg = ray.Bg, border = ray.Border, ink = ray.Ink }).ToArray(),
         }, Json));
@@ -433,8 +416,7 @@ internal sealed class ReviewCarousel : Grid
             _settingsScroll.CancelInteraction();
             _settingsScroll.HideIndicator();
             _loading?.Cancel();
-            _prefetch?.Cancel();
-            _prefetchedRows = null;
+            foreach (var request in _batchLoads.Values.ToArray()) request.Stop.Cancel();
             if (releasePreviews)
             { _previews.Clear(); _clearPreview = null; _metadata.Clear(); }
             else
@@ -451,11 +433,6 @@ internal sealed class ReviewCarousel : Grid
         {
             QueueInitialization();
             StartLoads();
-            if (_rows.Count > 0)
-            {
-                _prefetchedRows = _rows;
-                StartPrefetch(_rows);
-            }
         }
     }
 
@@ -464,8 +441,8 @@ internal sealed class ReviewCarousel : Grid
         if (preserveRevealed) _revealed.IntersectWith(_rows.Select(row => row.Id));
         else _revealed.Clear();
         _previews.Clear(); _clearPreview = null;
-        _prefetchedRows = _rows;
-        PublishState(); StartLoads(); StartPrefetch(_rows);
+        foreach (var request in _batchLoads.Values.ToArray()) request.Stop.Cancel();
+        PublishState(); StartLoads();
     }
 
 
@@ -543,10 +520,10 @@ internal sealed class ReviewCarousel : Grid
         finally { _settingsSyncing = false; }
     }
 
-    private IEnumerable<(StoreService.PendingIngestRow Row, int Index)> Nearby()
+    private IEnumerable<(StoreService.PendingIngestRow Row, int Index)> PresentedRows()
     {
-        var first = _batchMode ? Math.Min(_gridFirst, _rows.Count) : Math.Max(0, _index - 3);
-        var end = _batchMode ? Math.Min(_rows.Count, _gridLast + 1) : Math.Min(_rows.Count, _index + 4);
+        var first = _batchMode ? 0 : Math.Max(0, _index - 3);
+        var end = _batchMode ? _rows.Count : Math.Min(_rows.Count, _index + 4);
         return Enumerable.Range(first, Math.Max(0, end - first)).Select(index => (_rows[index], index));
     }
 
@@ -574,7 +551,7 @@ internal sealed class ReviewCarousel : Grid
     }
 
     private string PlaceholderKey(StoreService.PendingIngestRow row)
-        => $"{IngestReview.CurrentPath(row)}|{Protected(row)}|ph";
+        => $"{IngestReview.CurrentPath(row)}|{Protected(row)}|ph:{(_batchMode ? "batch" : "ring")}|256";
 
     private string ClearKey(StoreService.PendingIngestRow row)
         => $"{IngestReview.CurrentPath(row)}|{Protected(row)}|clear";
@@ -592,9 +569,12 @@ internal sealed class ReviewCarousel : Grid
     private void PublishStateNow()
     {
         if (!_ready) return;
-        var visibleIds = !_active ? [] : Nearby().Select(entry => entry.Row.Id).ToHashSet();
+        var snapshot = !_batchMode || !_active || _batchSnapshotGeneration != _viewGeneration;
+        if (snapshot) _sentBatchCards.Clear();
+        _batchSnapshotGeneration = _active && _batchMode ? _viewGeneration : -1;
+        var visibleIds = !_active ? [] : PresentedRows().Select(entry => entry.Row.Id).ToHashSet();
         foreach (var id in _sentSources.Keys.Where(id => !visibleIds.Contains(id)).ToArray()) _sentSources.Remove(id);
-        var cards = !_active ? [] : Nearby().Select(entry =>
+        var cards = !_active ? [] : PresentedRows().Select(entry =>
         {
             var (row, index) = entry;
             var placeholder = _previews.GetValueOrDefault(row.Id);
@@ -602,18 +582,28 @@ internal sealed class ReviewCarousel : Grid
             // 只有停稳后才把清晰图给中心卡片；滚动过程中所有卡片都用 256px 低清图 + 距离亮度。
             var clear = !_batchMode && _clearAllowed && index == _index && _clearPreview is not null && !_clearPreview.Protected
                 && _clearPreview.Key == ClearKey(row) ? _clearPreview : null;
-            var preview = clear ?? (placeholder is not null && placeholder.Protected == protectedNow ? placeholder : null);
+            var preview = clear ?? (placeholder is not null && placeholder.Protected == protectedNow
+                && (!_batchMode || placeholder.Key == PlaceholderKey(row) && placeholder.Source.StartsWith(BatchImageOrigin, StringComparison.Ordinal)) ? placeholder : null);
             var source = preview?.Source ?? "";
-            var changed = !_sentSources.TryGetValue(row.Id, out var sent) || !ReferenceEquals(source, sent);
+            var changed = _batchMode || !_sentSources.TryGetValue(row.Id, out var sent) || !ReferenceEquals(source, sent);
             _sentSources[row.Id] = source;
             return new { row.Id, Index = index, row.InboxName, TagMatched = _tagMatches.Contains(row.Id), Selected = _batchSelection.Contains(row.Id), Src = changed ? source : null, Ratio = preview?.Ratio ?? 1,
                 Blocked = protectedNow, Placeholder = preview?.Placeholder ?? true, Status = preview?.Status ?? "正在加载…",
                 Analyzed = IsAnalyzed(row), Analyzing = _analyzing.Contains(row.Id),
                 Avg = preview?.Average ?? "" };
+        }).Where(card =>
+        {
+            if (!_batchMode) return true;
+            // 图片源、比例和平均色由 preview 消息更新；业务状态只比较记录字段。
+            var serialized = JsonSerializer.Serialize(new { card.Id, card.Index, card.InboxName, card.TagMatched,
+                card.Selected, card.Blocked, card.Analyzed, card.Analyzing, Binding = PlaceholderKey(_rows[card.Index]) }, Json);
+            var changed = snapshot || !_sentBatchCards.TryGetValue(card.Id, out var previous) || previous != serialized;
+            _sentBatchCards[card.Id] = serialized;
+            return changed;
         }).ToArray();
         PostToWeb(JsonSerializer.Serialize(new
         {
-            type = "state", cards, tagTool = _tagTool, marker = _tagMarker, tagLabel = _tagLabel, tagBg = _tagBg, tagBorder = _tagBorder, tagInk = _tagInk, active = _active, viewGeneration = _viewGeneration, batch = _batchMode, gridSize = _gridSize, interactive = _interactionEnabled,
+            type = "state", cards, snapshot, tagTool = _tagTool, marker = _tagMarker, tagLabel = _tagLabel, tagBg = _tagBg, tagBorder = _tagBorder, tagInk = _tagInk, active = _active, viewGeneration = _viewGeneration, batch = _batchMode, gridSize = _gridSize, interactive = _interactionEnabled,
             index = _index, seq = _selectSeq, authoritative = _selectSeq < 0, count = _rows.Count,
             design = new { angle = _angle, overlap = _overlap, size = _size, scale = _scale, drag = _drag, ease = _ease, aspect = 16.0 / 9 },
             theme = ActualTheme == ElementTheme.Dark ? "dark" : "light",
@@ -647,8 +637,24 @@ internal sealed class ReviewCarousel : Grid
         if (_batchMode)
         {
             if (!_active || !_ready) return;
-            var gridToken = _prefetch?.Token ?? CancellationToken.None;
-            foreach (var (row, _) in Nearby()) _ = EnsurePlaceholderAsync(row, gridToken);
+            var gridEntries = PresentedRows().ToArray();
+            var keep = gridEntries.Select(entry => entry.Row.Id).ToHashSet();
+            foreach (var (id, request) in _batchLoads.ToArray())
+                if (!keep.Contains(id)) request.Stop.Cancel();
+            foreach (var (row, _) in gridEntries)
+            {
+                var key = PlaceholderKey(row);
+                if (_previews.TryGetValue(row.Id, out var cached) && cached.Key == key && cached.Source.Length > 0)
+                    continue;
+                if (_batchLoads.TryGetValue(row.Id, out var existing))
+                {
+                    if (existing.Key != key) existing.Stop.Cancel();
+                    continue;
+                }
+                var stop = new CancellationTokenSource();
+                _batchLoads[row.Id] = (key, stop);
+                _ = LoadBatchPlaceholderAsync(row, stop, ImagePriority.Visible);
+            }
             return;
         }
         _loading?.Cancel(); _loading?.Dispose();
@@ -656,7 +662,7 @@ internal sealed class ReviewCarousel : Grid
         if (_deferImages) return;
         if (!_active || !_ready) return;
         var token = _loading.Token;
-        var entries = Nearby().OrderBy(entry => Math.Abs(entry.Index - _index)).ToArray();
+        var entries = PresentedRows().OrderBy(entry => Math.Abs(entry.Index - _index)).ToArray();
         foreach (var (row, index) in entries) _ = EnsurePlaceholderAsync(row, token, _batchMode || index == _index ? ImagePriority.Visible : ImagePriority.Prefetch);
         // 只有停稳后才为当前中心加载清晰图；滚动过程中全部用低清占位。
         if (!_batchMode && _clearAllowed && _rows.Count > 0 && !Protected(_rows[_index]))
@@ -667,38 +673,28 @@ internal sealed class ReviewCarousel : Grid
         }
     }
 
-    private void StartPrefetch(IReadOnlyList<StoreService.PendingIngestRow> rows)
+    private async Task LoadBatchPlaceholderAsync(StoreService.PendingIngestRow row, CancellationTokenSource stop, ImagePriority priority)
     {
-        _prefetch?.Cancel();
-        _prefetch?.Dispose();
-        _prefetch = new CancellationTokenSource();
-        if (!_active || rows.Count == 0 || !_batchMode) return;
-        _ = PrefetchAsync(rows, _prefetch.Token);
+        try { await EnsurePlaceholderAsync(row, stop.Token, priority); }
+        finally
+        {
+            _batchLoads.Remove(row.Id);
+            var cancelled = stop.IsCancellationRequested;
+            stop.Dispose();
+            // 模式或保护状态变化取消旧消费者后，为仍在当前批次的记录重新订阅。
+            if (cancelled && _active && _batchMode && PresentedRows().Any(entry => entry.Row.Id == row.Id)) StartLoads();
+        }
     }
 
-    /// <summary>后台预取整队 256px 占位图，滚动条长距离跳转时窗口切换不空白。</summary>
-    private async Task PrefetchAsync(IReadOnlyList<StoreService.PendingIngestRow> rows, CancellationToken token)
+    private void PublishPreview(StoreService.PendingIngestRow row)
     {
-        try
-        {
-            // 待审核队列通常很小；超大列表只预取最近的 200 张，避免一次性压满。
-            var limit = Math.Min(rows.Count, 200);
-            var order = rows
-                .Select((row, index) => (Row: row, Distance: Math.Abs(index - _index)))
-                .OrderBy(entry => entry.Distance)
-                .Take(limit)
-                .Select(entry => entry.Row)
-                .ToArray();
-            using var gate = new SemaphoreSlim(3);
-            await Task.WhenAll(order.Select(async row =>
-            {
-                await gate.WaitAsync(token);
-                try { await EnsurePlaceholderAsync(row, token); }
-                finally { gate.Release(); }
-            }));
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex) { AppService.DebugLog("review prefetch: " + ex.Message); }
+        if (!_batchMode) { PublishState(); return; }
+        if (!_active || !_rows.Any(entry => entry.Id == row.Id)) return;
+        var preview = _previews.GetValueOrDefault(row.Id);
+        if (preview is null || preview.Key != PlaceholderKey(row)) return;
+        _sentSources[row.Id] = preview.Source;
+        PostToWeb(JsonSerializer.Serialize(new { type = "preview", id = row.Id, viewGeneration = _viewGeneration,
+            src = preview.Source, ratio = preview.Ratio, blocked = preview.Protected, status = preview.Status, avg = preview.Average }, Json));
     }
 
     private void PrunePreviews(IReadOnlyList<StoreService.PendingIngestRow> rows)
@@ -724,17 +720,35 @@ internal sealed class ReviewCarousel : Grid
                     ? "文件已移走，未能在图库中定位"
                     : "本地文件不可用";
                 _previews[row.Id] = new Preview(key, "", 1, blocked, status, null, true, "");
-                PublishState(); return;
+                PublishPreview(row); return;
             }
             var item = await ReadItemAsync(row, token);
-            // 不做运行时模糊，非中心卡片直接用 256px 低清图；受保护图片仍是预先糊好的 256px 底图。
-            var thumb = await ImageLoader.LoadReviewPixelsAsync(item, 256, blocked ? 100 : 0, false, token, priority);
+            string? displayPath = null;
+            if (_batchMode)
+            {
+                var identity = $"{row.Id}|{FileIdentity.PathKey(item.FullPath)}|{item.FileSize}|{item.ModifiedAtUnix:R}|{blocked}|webp256q60";
+                displayPath = Path.Combine(_batchDisplayDirectory, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))) + ".webp");
+                if (File.Exists(displayPath))
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (key != PlaceholderKey(row)) return;
+                    _previews[row.Id] = new Preview(key, BatchImageOrigin + Path.GetFileName(displayPath),
+                        item.PixelHeight > 0 ? (double)item.PixelWidth / item.PixelHeight : 1, blocked, "", item, true, "");
+                    PublishPreview(row);
+                    if (_rows.Count > 0 && _rows[_index].Id == row.Id) SelectedImageLoaded?.Invoke(item);
+                    return;
+                }
+            }
+            var thumb = _batchMode
+                ? await ImageLoader.LoadBatchReviewPixelsAsync(item, blocked ? 100 : 0, token, priority)
+                : await ImageLoader.LoadReviewPixelsAsync(item, 256, blocked ? 100 : 0, false, token, priority);
             token.ThrowIfCancellationRequested();
-            var encoded = await EncodeJpegAsync(thumb, 76, token);
+            var encoded = await EncodePreviewAsync(thumb, _batchMode ? 60 : 76, token, displayPath);
             token.ThrowIfCancellationRequested();
+            if (key != PlaceholderKey(row) || (_batchMode && !PresentedRows().Any(entry => entry.Row.Id == row.Id))) return;
             _previews[row.Id] = new Preview(key, encoded.Source,
                 (double)thumb.Width / thumb.Height, blocked, "", item, true, encoded.Average);
-            PublishState();
+            PublishPreview(row);
             if (_batchMode && _rows.Count > 0 && _rows[_index].Id == row.Id) SelectedImageLoaded?.Invoke(item);
         }
         catch (OperationCanceledException) { }
@@ -743,15 +757,18 @@ internal sealed class ReviewCarousel : Grid
         {
             if (token.IsCancellationRequested) return;
             _previews[row.Id] = new Preview(key, "", 1, blocked, "图片无法读取", null, true, "");
-            PublishState(); AppService.DebugLog("review placeholder: " + ex.Message);
+            PublishPreview(row); AppService.DebugLog("review placeholder: " + ex.Message);
         }
         finally
         {
             _placeholderLoading.Remove(key);
-            var retry = _batchMode ? _prefetch?.Token : _loading?.Token;
-            if (token.IsCancellationRequested && _active && (_batchMode || !_deferImages) && retry is { IsCancellationRequested: false } nextToken
-                && Nearby().FirstOrDefault(entry => entry.Row.Id == row.Id).Row is { } nextRow)
-                _ = EnsurePlaceholderAsync(nextRow, nextToken, !_batchMode && _rows[_index].Id != row.Id ? ImagePriority.Prefetch : ImagePriority.Visible);
+            var retry = _loading?.Token;
+            if (token.IsCancellationRequested && _active && !_batchMode && !_deferImages && retry is { IsCancellationRequested: false } nextToken
+                && PresentedRows().FirstOrDefault(entry => entry.Row.Id == row.Id) is var next && next.Row is { } nextRow)
+            {
+                var visible = next.Index == _index;
+                _ = EnsurePlaceholderAsync(nextRow, nextToken, visible ? ImagePriority.Visible : ImagePriority.Prefetch);
+            }
         }
     }
 
@@ -768,7 +785,7 @@ internal sealed class ReviewCarousel : Grid
             var item = await ReadItemAsync(row, token);
             var bitmap = await ImageLoader.LoadReviewPixelsAsync(item, 1024, 0, true, token);
             token.ThrowIfCancellationRequested();
-            var encoded = await EncodeJpegAsync(bitmap, 86, token);
+            var encoded = await EncodePreviewAsync(bitmap, 86, token);
             token.ThrowIfCancellationRequested();
             if (_batchMode || !_active || !_clearAllowed || _index != index || _rows.Count == 0 || _rows[_index].Id != row.Id || Protected(row)) return;
             _clearPreview = new Preview(key, encoded.Source,
@@ -806,7 +823,7 @@ internal sealed class ReviewCarousel : Grid
         return task.WaitAsync(token);
     }
 
-    private static Task<(string Source, string Average)> EncodeJpegAsync(ImageLoader.Pixels bitmap, int quality, CancellationToken token)
+    private static Task<(string Source, string Average)> EncodePreviewAsync(ImageLoader.Pixels bitmap, int quality, CancellationToken token, string? destination = null)
     {
         var pixels = bitmap.Bytes;
         var width = bitmap.Width;
@@ -818,8 +835,14 @@ internal sealed class ReviewCarousel : Grid
             var configuration = Configuration.Default.Clone(); configuration.MaxDegreeOfParallelism = 1;
             using var image = SixLabors.ImageSharp.Image.LoadPixelData<Bgra32>(configuration, pixels, width, height);
             using var stream = new MemoryStream();
-            image.Save(stream, new JpegEncoder { Quality = quality });
+            if (destination is null) image.Save(stream, new JpegEncoder { Quality = quality });
+            else image.Save(stream, new WebpEncoder { Quality = quality, Method = WebpEncodingMethod.Level0 });
             token.ThrowIfCancellationRequested();
+            if (destination is not null)
+            {
+                if (ThumbnailService.WriteCache(destination, stream.ToArray()) is null) throw new IOException("无法写入审阅缩略图缓存");
+                return (BatchImageOrigin + Path.GetFileName(destination), average);
+            }
             return ("data:image/jpeg;base64," + Convert.ToBase64String(stream.ToArray()), average);
         }, token);
     }
@@ -837,7 +860,7 @@ internal sealed class ReviewCarousel : Grid
         return count == 0 ? "" : $"rgb({r / count},{g / count},{b / count})";
     }
 
-    private void OnMessage(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
+    private async void OnMessage(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
     {
         if (args.Source != "about:blank") return;
         try
@@ -873,15 +896,26 @@ internal sealed class ReviewCarousel : Grid
                 var hoverId = message.GetProperty("id").GetInt32();
                 var row = _rows.FirstOrDefault(item => item.Id == hoverId);
                 if (row is null) return;
-                var tags = IngestReview.Tags(row.Payload, row.Rating);
-                var names = tags.SelectMany(pair => pair.Value.Select(name => (Category: pair.Key, Name: name)));
-                var labels = AppService.Store?.ResolveTagLabels(names);
-                var groups = IngestReview.Categories.Select((category, index) => new
+                if (AppService.Store is not { } store) return;
+                var dbPath = store.DbPath;
+                var hoverGeneration = _viewGeneration;
+                var request = message.GetProperty("request").GetInt32();
+                var groups = await Task.Run(() =>
                 {
-                    title = IngestReview.Titles[index],
-                    tags = tags[category].Select(name => labels?.GetValueOrDefault((category, name), name) ?? name).ToArray(),
-                }).Where(group => group.tags.Length > 0).ToArray();
-                PostToWeb(JsonSerializer.Serialize(new { type = "hoverTags", id = hoverId, viewGeneration = _viewGeneration, groups }, Json));
+                    var tags = IngestReview.Tags(row.Payload, row.Rating);
+                    var names = tags.SelectMany(pair => pair.Value.Select(name => (Category: pair.Key, Name: name)));
+                    using var reader = new StoreService(dbPath, readOnly: true);
+                    var labels = reader.ResolveTagLabels(names);
+                    return IngestReview.Categories.Select((category, index) => new
+                    {
+                        title = IngestReview.Titles[index],
+                        tags = tags[category].Select(name => labels.GetValueOrDefault((category, name), name)).ToArray(),
+                    }).Where(group => group.tags.Length > 0).ToArray();
+                });
+                if (!_active || !_batchMode || !_interactionEnabled || hoverGeneration != _viewGeneration
+                    || _tagTool is not null || _tagMarker is not null
+                    || !_rows.Any(current => current.Id == row.Id && current.Payload == row.Payload && current.Rating == row.Rating)) return;
+                PostToWeb(JsonSerializer.Serialize(new { type = "hoverTags", id = hoverId, request, viewGeneration = hoverGeneration, groups }, Json));
                 return;
             }
             if (type == "paint")
@@ -925,18 +959,6 @@ internal sealed class ReviewCarousel : Grid
                 return;
             }
             if (!_interactionEnabled && type is "select" or "reveal" or "context") return;
-            if (type == "gridWindow")
-            {
-                if (!_batchMode || _rows.Count == 0) return;
-                var first = Math.Clamp(message.GetProperty("first").GetInt32(), 0, _rows.Count - 1);
-                var last = Math.Clamp(message.GetProperty("last").GetInt32(), first, Math.Min(_rows.Count - 1, first + 199));
-                if (first == _gridFirst && last == _gridLast) return;
-                _gridFirst = first; _gridLast = last;
-                PublishState();
-                var token = _prefetch?.Token ?? CancellationToken.None;
-                foreach (var (row, _) in Nearby()) _ = EnsurePlaceholderAsync(row, token);
-                return;
-            }
             if (_batchMode && type is "window" or "settled" or "step") return;
             if (type == "selectAll")
             {

@@ -671,6 +671,10 @@ public sealed partial class MainWindow : Window
         Instance = this;
 
         Nav.MenuItems.Add(_settingsNavigationItem);
+        Nav.ItemInvoked += (_, args) =>
+        {
+            if (!_replayingHistory && ReferenceEquals(args.InvokedItemContainer, _settingsNavigationItem)) OpenSettingsHome();
+        };
         // 设置页内部换面板也算一步，和主页共用同一条历史。
         _settingsPage.SectionChanged += section => RecordLocation("set:" + section);
         Title = "Gallery";
@@ -746,8 +750,8 @@ public sealed partial class MainWindow : Window
         SearchBox.DefaultFocusAnchor = _page.FocusAnchor;
         _searchHistory.QueryPicked += SearchHistory_QueryPicked;
         _searchHistory.ClearRequested += SearchHistory_ClearRequested;
-        _searchHistory.DismissRequested += () => DispatcherQueue.TryEnqueue(DismissSearchHistory);
-        _searchHistory.TypingStarted += text => DispatcherQueue.TryEnqueue(() =>
+        _searchHistory.DismissRequested += () => QueueSearchHistoryAction(DismissSearchHistory);
+        _searchHistory.TypingStarted += text => QueueSearchHistoryAction(() =>
         {
             if (SearchBox.Visibility != Visibility.Visible) return;
             // 先把焦点还给搜索框再追加字符：TextChanged 关浮层时不在焦点切换过程中。
@@ -762,8 +766,7 @@ public sealed partial class MainWindow : Window
         {
             // Esc 收起浮层时焦点要还给搜索框，这一次不要又把浮层弹回来。
             if (_suppressHistoryOnFocus) { _suppressHistoryOnFocus = false; return; }
-            DispatcherQueue.TryEnqueue(
-                Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, ShowSearchHistory);
+            QueueShowSearchHistory();
         };
         // 浮层不再依赖 Popup 自带的外部关闭：切到别的程序、或在设置里关掉开关时手动收起。
         Activated += OnWindowActivatedForSearchHistory;
@@ -771,6 +774,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             Activated -= OnWindowActivatedForSearchHistory;
+            FocusManager.GotFocus -= OnFocusChangedForSearchHistory;
             AppService.Settings.Changed -= OnSettingsChangedForSearchHistory;
         };
         _page.ToastRequested += ShowToast;
@@ -819,6 +823,12 @@ public sealed partial class MainWindow : Window
         RootGrid.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnGalleryBlankPointerPressed), true);
         RootGrid.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnSearchHistoryPointerPressed), true);
         RootGrid.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnNavigationPointerPressed), true);
+        FocusManager.GotFocus += OnFocusChangedForSearchHistory;
+        RootGrid.PreviewKeyDown += (_, args) =>
+        {
+            if (!IsWithin(args.OriginalSource as DependencyObject, SearchBox)
+                && !IsWithin(args.OriginalSource as DependencyObject, _searchHistory.Root)) HideSearchHistory();
+        };
         RootGrid.PreviewKeyDown += OnGalleryPreviewKeyDown;
         RootGrid.PreviewKeyDown += OnNavHistoryKeyDown;
         RootGrid.SizeChanged += (_, _) => UpdateTitleBarRegions();
@@ -1028,6 +1038,7 @@ public sealed partial class MainWindow : Window
         if (tag == "settings")
         {
             SearchBox.DefaultFocusAnchor = ContentHost;
+            if (!_replayingHistory) _settingsPage.ShowSection("Home");
             ShowContent(_settingsPage);
             RecordLocation("set:" + _settingsPage.CurrentSection);
             return;
@@ -1359,8 +1370,13 @@ public sealed partial class MainWindow : Window
     /// 对应 photos 的 _navigationService.NavigateTo(typeof(SettingsPage))：
     /// 整页替换内容区，标题栏与左侧导航原地保留。
     /// </summary>
-    private void SettingsButton_Click(object sender, RoutedEventArgs e)
-        => Nav.SelectedItem = _settingsNavigationItem;
+    private void SettingsButton_Click(object sender, RoutedEventArgs e) => OpenSettingsHome();
+
+    private void OpenSettingsHome()
+    {
+        _settingsPage.ShowSection("Home");
+        Nav.SelectedItem = _settingsNavigationItem;
+    }
 
     // 页面留在同一棵可视树中，往返不触发图库卸载和图片重建。
     private void ShowContent(UIElement page)
@@ -1459,6 +1475,32 @@ public sealed partial class MainWindow : Window
 
     private readonly Controls.SearchHistoryPanel _searchHistory = new();
     private Popup? _searchHistoryPopup;
+    private int _searchHistoryRevision;
+
+    private void OnFocusChangedForSearchHistory(object? sender, FocusManagerGotFocusEventArgs args)
+    {
+        if (!IsWithin(args.NewFocusedElement, SearchBox)
+            && !IsWithin(args.NewFocusedElement, _searchHistory.Root)) HideSearchHistory();
+    }
+
+    private void QueueShowSearchHistory()
+    {
+        int revision = ++_searchHistoryRevision;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (revision == _searchHistoryRevision) ShowSearchHistory();
+        });
+    }
+
+    private void QueueSearchHistoryAction(Action action)
+    {
+        int revision = _searchHistoryRevision;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (revision == _searchHistoryRevision && SearchBox.Visibility == Visibility.Visible
+                && (SearchBox.HasFocus || IsWithin(FocusManager.GetFocusedElement(RootGrid.XamlRoot) as DependencyObject, _searchHistory.Root))) action();
+        });
+    }
     /// <summary>Esc 收起浮层后焦点回到搜索框，这一次不重新弹开。</summary>
     private bool _suppressHistoryOnFocus;
 
@@ -1489,16 +1531,19 @@ public sealed partial class MainWindow : Window
         popup.HorizontalOffset = anchor.X;
         popup.VerticalOffset = anchor.Y + 4;
         popup.IsOpen = true;
+        int revision = _searchHistoryRevision;
         // 打开 Popup 会把焦点从输入框带走（实测），不回焦就没法接着打字。
         DispatcherQueue.TryEnqueue(
             Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
             {
-                if (popup.IsOpen && SearchBox.Visibility == Visibility.Visible) SearchBox.FocusSearch();
+                if (revision == _searchHistoryRevision && popup.IsOpen && SearchBox.Visibility == Visibility.Visible
+                    && (SearchBox.HasFocus || IsWithin(FocusManager.GetFocusedElement(root) as DependencyObject, _searchHistory.Root))) SearchBox.FocusSearch();
             });
     }
 
     private void HideSearchHistory()
     {
+        ++_searchHistoryRevision;
         if (_searchHistoryPopup is { IsOpen: true } popup) popup.IsOpen = false;
     }
 
@@ -1522,8 +1567,7 @@ public sealed partial class MainWindow : Window
         {
             // 再次点搜索框不该让历史消失；被 Esc 关掉后再点一下要能重新打开。
             if (SearchBox.Text.Trim().Length == 0)
-                DispatcherQueue.TryEnqueue(
-                    Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, ShowSearchHistory);
+                QueueShowSearchHistory();
             return;
         }
         HideSearchHistory();
@@ -1554,7 +1598,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Esc / 选条目 / 清空后回到搜索框，便于接着改词。</summary>
-    private void SearchHistory_QueryPicked(string query) => DispatcherQueue.TryEnqueue(() =>
+    private void SearchHistory_QueryPicked(string query) => QueueSearchHistoryAction(() =>
     {
         if (SearchBox.Visibility != Visibility.Visible) return;
         SearchBox.Text = query;

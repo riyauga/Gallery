@@ -1,9 +1,10 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Formats.Jpeg;
 using SixLabors.ImageSharp.PixelFormats;
 using SixLabors.ImageSharp.Processing;
 
@@ -18,7 +19,7 @@ public sealed record PixaiScore(string Character, string Work, string CharacterC
 }
 
 /// <summary>PixAI v1.0 ONNX 概率输出版：独立识别最高分角色和作品，一次推理返回四类标签。</summary>
-public sealed class PixaiScorer
+public sealed class PixaiScorer : IDisposable
 {
     /// <summary>默认尺寸；实际尺寸从模型 config.json 的 img_size 读取。</summary>
     public const int ImageSize = 1008;
@@ -32,9 +33,11 @@ public sealed class PixaiScorer
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromMinutes(1);
     private static Timer? _idleTimer;
     private readonly SemaphoreSlim _inferenceGate = new(1, 1);
+    private readonly SemaphoreSlim _pixelPreparationGate = new(1, 1);
     private readonly InferenceSession _session;
     private readonly int _imageSize;
     private volatile bool _retired;
+    private int _disposeStarted;
     private readonly string _input;
     private readonly string[] _tags;
     private readonly (int Start, int Count) _characters, _works;
@@ -73,9 +76,12 @@ public sealed class PixaiScorer
         if (size < 32 || size > 4096) throw new InvalidOperationException("PixAI 配置的 img_size 不在 32–4096 范围内");
         _imageSize = size;
         var path = FindModelFile(dir) ?? throw new InvalidOperationException("模型目录缺少 model.onnx / fp32.onnx / fp16.onnx");
-        using (var stream = File.OpenRead(path)) ModelHash = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+        {
+            using var stream = File.OpenRead(path);
+            ModelHash = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+        }
         ModelName = "PixAI v1.0/" + Path.GetFileName(dir.TrimEnd(Path.DirectorySeparatorChar));
-        _session = CreateSession(path, device, out var effective, out var note);
+        _session = CreateSession(path, device, ModelHash, out var effective, out var note);
         EffectiveDevice = effective;
         DeviceNote = note;
         var input = _session.InputMetadata.First();
@@ -98,10 +104,9 @@ public sealed class PixaiScorer
 
     /// <summary>
     /// 建会话。<c>cpu</c> 只用 CPU；<c>auto</c> / <c>gpu</c> 先试 DirectML。
-    /// DirectML 必须显式保留 CPU 执行器：模型含只有 CPU 侧实现的节点（如 fp16 常量的 Tile），
-    /// 只挂 DML 时初始化直接抛异常——这是本机实测结论，不要删掉那行 AppendExecutionProvider_CPU。
+    /// 已验证原版在内存中修正 Reshape 后优先 DML；其他模型保留原有 CPU/DML 顺序。
     /// </summary>
-    private static InferenceSession CreateSession(string path, string device, out string effective, out string note)
+    private static InferenceSession CreateSession(string path, string device, string modelHash, out string effective, out string note)
     {
         effective = "cpu";
         note = "";
@@ -112,16 +117,34 @@ public sealed class PixaiScorer
         }
         try
         {
-            using var options = new SessionOptions();
-            options.AppendExecutionProvider_CPU(1);
-            options.AppendExecutionProvider_DML(0);
-            var session = new InferenceSession(path, options);
+            var gpu = InferenceGpu.Select();
+            using var options = new SessionOptions
+            {
+                EnableMemoryPattern = false,
+                ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
+            };
+            var normalize = modelHash == PixaiModelCompatibility.OriginalHash;
+            InferenceSession session;
+            if (normalize)
+            {
+                options.IntraOpNumThreads = 1;
+                options.AppendExecutionProvider_DML(gpu.Index);
+                options.AppendExecutionProvider_CPU(1);
+                session = new InferenceSession(PixaiModelCompatibility.LoadForDirectML(path), options);
+            }
+            else
+            {
+                options.AppendExecutionProvider_CPU(1);
+                options.AppendExecutionProvider_DML(gpu.Index);
+                session = new InferenceSession(path, options);
+            }
             effective = "gpu";
+            AppService.DebugLog($"pixai DirectML adapter={gpu.Index}: {gpu.Name}; normalized={normalize}");
             return session;
         }
         catch (Exception ex) when (ex is OnnxRuntimeException or InvalidOperationException
             or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException
-            or TypeInitializationException or ArgumentException)
+            or TypeInitializationException or ArgumentException or System.Runtime.InteropServices.COMException)
         {
             note = "GPU 不可用，已回退 CPU：" + ex.Message;
             AppService.DebugLog("pixai gpu fallback: " + ex.Message);
@@ -193,28 +216,46 @@ public sealed class PixaiScorer
         foreach (var entry in Cache)
         {
             if (string.Equals(entry.Key, key, StringComparison.OrdinalIgnoreCase) || !Cache.TryRemove(entry.Key, out var scorer)) continue;
-            scorer._retired = true;
-            void ReleaseSession()
-            {
-                try { scorer._session.Dispose(); }
-                finally { scorer._inferenceGate.Release(); }
-            }
-            if (scorer._inferenceGate.Wait(0)) ReleaseSession();
-            else _ = Task.Run(() => { scorer._inferenceGate.Wait(); ReleaseSession(); });
+            scorer.Dispose();
         }
     }
 
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0) return;
+        _retired = true;
+        void ReleaseSession()
+        {
+            try { _session.Dispose(); }
+            finally { _inferenceGate.Release(); }
+        }
+        if (_inferenceGate.Wait(0)) ReleaseSession();
+        else _ = Task.Run(() => { _inferenceGate.Wait(); ReleaseSession(); });
+    }
+
+    internal sealed record PreparedImage(float[] Pixels);
+
+    internal PreparedImage Prepare(string path, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (_retired) throw new InvalidOperationException("识别模型已移除或更换，请重新开始识别");
+        var pixels = Preprocess(path, token);
+        token.ThrowIfCancellationRequested();
+        return new(pixels);
+    }
+
     public PixaiScore Score(string path, CancellationToken token = default)
+        => Score(Prepare(path, token), token);
+
+    internal PixaiScore Score(PreparedImage input, CancellationToken token = default)
     {
         _inferenceGate.Wait(token);
         try
         {
             token.ThrowIfCancellationRequested();
             if (_retired) throw new InvalidOperationException("识别模型已移除或更换，请重新开始识别");
-            var input = Preprocess(path);
-            token.ThrowIfCancellationRequested();
             using var results = _session.Run(new[] { NamedOnnxValue.CreateFromTensor(_input,
-                new DenseTensor<float>(input, new[] { 1, 3, _imageSize, _imageSize })) });
+                new DenseTensor<float>(input.Pixels, new[] { 1, 3, _imageSize, _imageSize })) });
             var scores = results.First().AsEnumerable<float>().ToArray();
             token.ThrowIfCancellationRequested();
             var character = Top(scores, _characters);
@@ -242,31 +283,45 @@ public sealed class PixaiScorer
         return (_tags[at], scores[at]);
     }
 
-    private float[] Preprocess(string path)
+    private float[] Preprocess(string path, CancellationToken token)
     {
         using var source = Image.Load<Rgba32>(path);
-        using var flat = new Image<RgbaVector>(source.Width, source.Height, new RgbaVector(1, 1, 1, 1));
-        flat.Mutate(x => x.DrawImage(source, new Point(0, 0), 1f));
-        var ratio = Math.Min((double)_imageSize / source.Width, (double)_imageSize / source.Height);
-        var width = Math.Max(1, (int)(source.Width * ratio));
-        var height = Math.Max(1, (int)(source.Height * ratio));
-        // 浮点 RGB 缩放，避免 uint8 中间结果舍入；保比例缩放、黑色补边后再归一化。
-        flat.Mutate(x => x.Resize(new ResizeOptions { Size = new Size(width, height), Mode = ResizeMode.Stretch,
-            Sampler = KnownResamplers.Triangle }));
-        var plane = _imageSize * _imageSize;
-        var data = new float[3 * plane];
-        Array.Fill(data, -1f);
-        var left = (_imageSize - width) / 2;
-        var top = (_imageSize - height) / 2;
-        for (var y = 0; y < height; y++)
-            for (var x = 0; x < width; x++)
+        var jpeg = source.Metadata.DecodedImageFormat is JpegFormat;
+        // 两路读取／解码可并行；原尺寸浮点缓冲一次只展开一张，避免峰值内存翻倍。
+        _pixelPreparationGate.Wait(token);
+        try
+        {
+            using var flat = jpeg ? source.CloneAs<RgbaVector>()
+                : new Image<RgbaVector>(source.Width, source.Height, new RgbaVector(1, 1, 1, 1));
+            if (!jpeg) flat.Mutate(x => x.DrawImage(source, new Point(0, 0), 1f));
+            var ratio = Math.Min((double)_imageSize / source.Width, (double)_imageSize / source.Height);
+            var width = Math.Max(1, (int)(source.Width * ratio));
+            var height = Math.Max(1, (int)(source.Height * ratio));
+            // 浮点 RGB 缩放，避免 uint8 中间结果舍入；保比例缩放、黑色补边后再归一化。
+            flat.Mutate(x => x.Resize(new ResizeOptions { Size = new Size(width, height), Mode = ResizeMode.Stretch,
+                Sampler = KnownResamplers.Triangle }));
+            var plane = _imageSize * _imageSize;
+            var data = new float[3 * plane];
+            Array.Fill(data, -1f);
+            var left = (_imageSize - width) / 2;
+            var top = (_imageSize - height) / 2;
+            flat.ProcessPixelRows(accessor =>
             {
-                var pixel = flat[x, y];
-                var at = (y + top) * _imageSize + x + left;
-                data[at] = pixel.R * 2 - 1;
-                data[plane + at] = pixel.G * 2 - 1;
-                data[2 * plane + at] = pixel.B * 2 - 1;
-            }
-        return data;
+                for (var y = 0; y < height; y++)
+                {
+                    var row = accessor.GetRowSpan(y);
+                    for (var x = 0; x < width; x++)
+                    {
+                        var pixel = row[x];
+                        var at = (y + top) * _imageSize + x + left;
+                        data[at] = pixel.R * 2 - 1;
+                        data[plane + at] = pixel.G * 2 - 1;
+                        data[2 * plane + at] = pixel.B * 2 - 1;
+                    }
+                }
+            });
+            return data;
+        }
+        finally { _pixelPreparationGate.Release(); }
     }
 }

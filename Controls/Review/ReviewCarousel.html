@@ -1,6 +1,6 @@
 ﻿<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https://review-cache.gallery; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <style>
 :root{color-scheme:dark;--g-panel:light-dark(#fff,#292929);--g-text:light-dark(#202020,#f2f2f2);--g-line:light-dark(#ddd,#414141);--g-accent:light-dark(#006cbe,#9ad7ff);--g-tag-bg:light-dark(#eee4fc,#4b395f);--g-tag-ink:light-dark(#472762,#f2e7ff);--g-tag-line:light-dark(#80639c,#c7a7e9)}
 *{box-sizing:border-box}html,body{width:100%;height:100%;margin:0;overflow:hidden;background:transparent;color:var(--g-text);font:14px/1.5 'Segoe UI','Microsoft YaHei',sans-serif}
@@ -31,11 +31,11 @@ button,input{font:inherit}button{color:inherit;border:1px solid var(--g-line);bo
 img:not([src]),[hidden]{display:none!important}
 #tweak{position:absolute;right:8px;bottom:8px;z-index:30;font-size:12px;opacity:0;transition:opacity .16s}#tweak:hover,#tweak:focus-within,#tweak[open]{opacity:1}#tweak summary{cursor:pointer;list-style:none;text-align:right;padding:6px 9px;border:1px solid var(--g-line);border-radius:6px;background:var(--g-panel)}#tweak .controls{position:absolute;bottom:42px;right:0;width:255px;max-height:70vh;overflow:auto;padding:14px;border:1px solid var(--g-line);border-radius:9px;background:var(--g-panel);box-shadow:0 8px 24px #0004}#tweak label{display:block;margin-bottom:12px}#tweak output{float:right;font-variant-numeric:tabular-nums}#tweak input[type=range]{display:block;width:100%;accent-color:var(--g-accent)}#tweak fieldset{margin:0 0 12px;padding:0;border:0}#tweak legend{margin-bottom:6px;opacity:.75}#tweak fieldset label{display:flex;align-items:center;gap:6px;margin:0 0 4px}#tweak input[type=radio]{accent-color:var(--g-accent)}#tweak button{font-size:12px;padding:5px 10px}
 #tweak .controls.continuous-scrollbar{scrollbar-width:none}#tweak .controls.continuous-scrollbar::-webkit-scrollbar{display:none}
-.batch #deck{perspective:none;overflow-y:auto;overflow-x:hidden;touch-action:pan-y;scrollbar-width:none}
+.batch #deck{display:grid;grid-template-columns:repeat(var(--g-grid-cols,1),minmax(0,1fr));grid-auto-rows:var(--g-grid-height,180px);gap:12px;padding:12px;align-content:start;perspective:none;overflow-y:auto;overflow-x:hidden;touch-action:pan-y;scrollbar-width:none}
 .batch #deck::-webkit-scrollbar{display:none}
+.batch.dealing #deck,.batch.deal-running #deck{overflow-y:hidden}
 .batch #deck::before,.batch #deck::after,.batch #tweak{display:none}
-#grid-space{height:0;pointer-events:none}
-.batch #deck .g-photo{left:0;top:0;margin:0;padding:7px 7px 29px;border:2px solid var(--g-line);border-radius:10px;box-shadow:0 2px 7px #0002;transform-origin:center}
+.batch #deck .g-photo{position:relative;left:auto;top:auto;width:100%;height:100%;transform:none;content-visibility:auto;margin:0;padding:7px 7px 29px;border:2px solid var(--g-line);border-radius:10px;box-shadow:0 2px 7px #0002;transform-origin:center}
 .batch #deck .g-photo.g-selected{border-color:var(--g-accent);box-shadow:0 0 0 1px var(--g-accent)}
 .batch.g-pointer-input #deck .g-photo:focus-visible{outline:none}
 .batch #deck .g-art{object-fit:contain;filter:none;box-shadow:none;max-width:100%;max-height:100%}
@@ -75,23 +75,12 @@ body.tag-clearing .g-tagged .g-tag{display:none!important}
 <script>
 (()=>{
 const deck=document.getElementById('deck'),tweak=document.getElementById('tweak'),cards=new Map(),ringFrames=new Map(),framePool=[];
-const gridSpace=document.createElement('div');gridSpace.id='grid-space';deck.append(gridSpace);
 let viewGeneration=0,ringEntry=null,ringFrame=0,ringTimer=0;
-let active=false,batch=false,motion=true,interactive=true,gridFrame=0,gridRange='',gridSize='medium',dealLayer=null,dealSerial=0,dealFrame=0,dealAnimations=[],dealCards=new Map();
+let active=false,batch=false,motion=true,interactive=true,gridSize='medium',dealLayer=null,dealSerial=0,dealFrame=0,dealAnimations=[],dealCards=new Map();
+let previewFrame=0;const previewUpdates=new Map();
 function gridGeometry(){const gap=12,pad=12,cols=Math.max(1,Math.floor((deck.clientWidth-2*pad+gap)/({small:152,medium:212,large:296,xlarge:412}[gridSize]))),width=(deck.clientWidth-2*pad-gap*(cols-1))/cols;return {gap,pad,cols,width,height:Math.max(115,width*.72+28)};}
-function gridWindow(){
- if(!active||!batch)return;
- const g=gridGeometry(),step=g.height+g.gap;
- gridSpace.style.height=(g.pad*2+Math.ceil(count/g.cols)*step-g.gap)+'px';
- const first=Math.min(Math.max(0,count-1),Math.max(0,(Math.floor(deck.scrollTop/step)-1)*g.cols));
- const last=Math.min(count-1,(Math.ceil((deck.scrollTop+deck.clientHeight)/step)+1)*g.cols-1);
- const key=first+':'+last;
- if(key!==gridRange){gridRange=key;send({type:'gridWindow',first,last:Math.max(first,last)});}
- queuePanel();
-}
-function queueGrid(){if(!gridFrame)gridFrame=requestAnimationFrame(()=>{gridFrame=0;gridWindow();});}
-deck.addEventListener('scroll',()=>{if(batch)queueGrid();},{passive:true});
-for(const name of ['wheel','pointerdown','keydown'])deck.addEventListener(name,()=>{if(batch){queueUserInput=true;queuePanel();}},{passive:true});
+deck.addEventListener('scroll',()=>{if(batch)queuePanel();},{passive:true});
+for(const name of ['wheel','pointerdown','keydown'])deck.addEventListener(name,()=>{if(batch)queueUserInput=true;},{passive:true});
 let current=0,count=0,initialized=false,design={overlap:67,size:95,aspect:16/9,angle:10,scale:1.12,drag:1,ease:'out'};
 // 切入与切出共用同一条距离曲线：|d| 从 1 到 0 是切入，反向滚走时自然就是相反的切出。
 const EASES={linear:t=>t,out:t=>1-Math.pow(1-t,3),in:t=>t*t*t,inout:t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2};
@@ -109,19 +98,30 @@ const sample=(arr,at)=>{const i=Math.min(arr.length-1,Math.floor(at)),j=Math.min
 const clampGoal=()=>{goal=count>0?Math.max(0,Math.min(count-1,goal)):0;};
 const send=value=>window.chrome.webview.postMessage({...value,viewGeneration});
 const hoverBox=document.createElement('div');hoverBox.id='tag-hover';hoverBox.hidden=true;hoverBox.setAttribute('role','tooltip');document.body.append(hoverBox);
-let hoverTimer=0,hoverCloseTimer=0,hoverId=null;
-function closeHover(){clearTimeout(hoverTimer);clearTimeout(hoverCloseTimer);hoverId=null;hoverBox.hidden=true;}
+let hoverTimer=0,hoverCloseTimer=0,hoverId=null,hoverRequest=0,hoverScrollAt=-Infinity;
+function closeHover(){clearTimeout(hoverTimer);clearTimeout(hoverCloseTimer);hoverId=null;hoverRequest++;hoverBox.hidden=true;}
 function delayCloseHover(){clearTimeout(hoverTimer);clearTimeout(hoverCloseTimer);hoverCloseTimer=setTimeout(closeHover,180);}
 function startHover(entry){
- if(!batch||!active||!interactive||tagTool||markerTool)return;
- closeHover();hoverId=entry.data.id;
- send({type:'hoverTags',id:hoverId});
+ if(!batch||!active||!interactive||tagTool||markerTool||dealLayer)return;
+ closeHover();const request=hoverRequest;
+ hoverTimer=setTimeout(()=>{
+  if(request!==hoverRequest||!batch||!active||!interactive||tagTool||markerTool||dealLayer)return;
+  hoverId=entry.data.id;send({type:'hoverTags',id:hoverId,request});
+ },Math.max(1000,hoverScrollAt+1150-performance.now()));
+}
+function pauseHoverForScroll(){
+ if(!batch)return;
+ hoverScrollAt=performance.now();closeHover();
+ hoverTimer=setTimeout(()=>{
+  const target=cursorPoint&&document.elementFromPoint(cursorPoint.x,cursorPoint.y)?.closest('.g-photo');
+  if(target?._entry)startHover(target._entry);
+ },150);
 }
 hoverBox.addEventListener('pointerenter',()=>clearTimeout(hoverCloseTimer));
 hoverBox.addEventListener('pointerleave',delayCloseHover);
 hoverBox.addEventListener('wheel',event=>event.stopPropagation(),{passive:true});
 function showHover(state){
- if(state.viewGeneration!==viewGeneration||state.id!==hoverId||!batch||!active||!interactive||tagTool||markerTool)return;
+ if(state.request!==hoverRequest||state.viewGeneration!==viewGeneration||state.id!==hoverId||!batch||!active||!interactive||tagTool||markerTool)return;
  const entry=cards.get(state.id);if(!entry)return;
  hoverBox.replaceChildren();
  for(const group of state.groups){const line=document.createElement('div');line.className='tag-row';const title=document.createElement('span');title.className='tag-title';title.textContent=group.title;const values=document.createElement('span');values.className='tag-values';values.textContent=group.tags.join(' · ');line.append(title,values);hoverBox.append(line);}
@@ -133,7 +133,8 @@ function showHover(state){
  if(left<8){left=box.left;top=box.bottom+8;if(top+height>innerHeight-8)top=box.top-height-8;}
  hoverBox.style.left=Math.max(8,Math.min(left,innerWidth-width-8))+'px';hoverBox.style.top=Math.max(8,Math.min(top,innerHeight-height-8))+'px';
 }
-deck.addEventListener('scroll',closeHover,{passive:true});
+deck.addEventListener('scroll',pauseHoverForScroll,{passive:true});
+deck.addEventListener('wheel',pauseHoverForScroll,{passive:true});
 deck.addEventListener('pointerdown',closeHover,true);
 window.addEventListener('blur',closeHover);
 
@@ -203,7 +204,7 @@ function finishDeal(){
  for(const {element}of cards.values())element.querySelector('.g-deal-art')?.remove();
  if(batch)for(const {element}of cards.values())element.style.zIndex='1';
  document.body.classList.remove('dealing','deal-running');
- queueGrid();
+ queuePanel();
 }
 function startDeal(snapshot){
  if(!snapshot||!cards.size)return;
@@ -217,9 +218,8 @@ function startDeal(snapshot){
  let previous='',stable=0;
  function prepare(){
   dealFrame=0;if(serial!==dealSerial)return;
-  gridWindow();
   const bounds=deck.getBoundingClientRect(),g=gridGeometry();
-  const last=Math.min(count-1,199,(Math.ceil(deck.clientHeight/(g.height+g.gap))+1)*g.cols-1);
+  const last=Math.min(count-1,(Math.ceil(deck.clientHeight/(g.height+g.gap))+1)*g.cols-1);
   const indices=new Set([...cards.values()].map(entry=>entry.data.index));
   const complete=Array.from({length:last+1},(_,index)=>index).every(index=>indices.has(index));
   const geometry=[bounds.left,bounds.top,bounds.width,bounds.height,g.cols,g.width,g.height].join(':');
@@ -233,12 +233,14 @@ function startDeal(snapshot){
   deck.style.perspectiveOrigin=(dx+box.width/2)+'px '+(dy+box.height/2)+'px';
   const animated=new Set();let order=0;
   for(const [id,{element:card}]of cards){
+   if(card.offsetTop>deck.scrollTop+deck.clientHeight||card.offsetTop+card.offsetHeight<deck.scrollTop)continue;
    const source=snapshot.entries.get(id),style=getComputedStyle(card),art=card.querySelector('.g-art'),image=getComputedStyle(art);
    // 接管等待层时沿用原圆环的层级，否则同一帧里中心卡会被 DOM 顺序更靠后的相邻卡盖住。
    if(source)card.style.zIndex=source.element.style.zIndex||'1';
    const width=parseFloat(style.width),height=parseFloat(style.height),end={...appearance(card),transform:card.style.transform,width:style.width,height:style.height,opacity:1};
-   const from=source?'translate('+(dx+box.width/2)+'px,'+(dy+box.height/2-source.height/2)+'px) '+source.transform:'translate('+(dx+box.width/2-width/2)+'px,'+(dy+box.height/2-height/2)+'px) rotate(-5deg)';
-   const spread='translate('+(dx+box.width/2-width/2+(order%4)*2)+'px,'+(dy+box.height/2-height/2+(order%4)*2)+'px) translateZ(0) rotate(-5deg)';
+   const origin='translate('+(-card.offsetLeft)+'px,'+(-card.offsetTop)+'px) ';
+   const from=source?origin+'translate('+(dx+box.width/2)+'px,'+(dy+box.height/2-source.height/2)+'px) '+source.transform:origin+'translate('+(dx+box.width/2-width/2)+'px,'+(dy+box.height/2-height/2)+'px) rotate(-5deg)';
+   const spread=origin+'translate('+(dx+box.width/2-width/2+(order%4)*2)+'px,'+(dy+box.height/2-height/2+(order%4)*2)+'px) translateZ(0) rotate(-5deg)';
    const timing={duration:460,delay:Math.min(order++*18,126),easing:'cubic-bezier(.2,.7,.2,1)',fill:'both'};
    const start={...(source?.appearance||end),transform:from,width:(source?.width||width)+'px',height:(source?.height||height)+'px',opacity:source?1:0};
    const frame=card.animate([{...start,offset:0},{...end,transform:spread,offset:.3},{...end,offset:1}],timing);dealAnimations.push(frame);
@@ -263,7 +265,7 @@ function startDeal(snapshot){
  }
  dealFrame=requestAnimationFrame(prepare);
 }
-let tagTool=null,markerTool=null,tagLabel='',tagBg='',tagBorder='',tagInk='',paintDrag=null,paintFrame=0,paintPending=null,flyCount=0;
+let tagTool=null,markerTool=null,tagLabel='',tagBg='',tagBorder='',tagInk='',paintDrag=null,paintFrame=0,paintPending=null;
 let cursorPoint=null,cursorOn=false;
 function updateNativeCursor(){
  const eligible=active&&interactive&&batch&&tagTool&&!dealLayer;
@@ -278,20 +280,44 @@ document.documentElement.addEventListener('pointerleave',()=>{cursorPoint=null;u
 window.addEventListener('blur',()=>{cursorPoint=null;updateNativeCursor();});
 deck.addEventListener('scroll',paintCursor,{passive:true});
 function flyTag(entry,remove,clientX,clientY){
- if(flyCount>=40||!tagLabel)return;
- const box=entry.element.getBoundingClientRect();
+ if(!tagLabel)return;
+ const box=visibleCardBox(entry);if(!box)return;
  const from=remove?{x:box.left+box.width/2,y:box.top+box.height/2}:{x:clientX,y:clientY};
  const to=remove?{x:clientX,y:clientY}:{x:box.left+box.width/2,y:box.top+box.height/2};
 flyPoolRun(tagLabel,tagBg,tagBorder,tagInk,from,to,remove,420);
 }
 // 飞标签用对象池：元素只建一次，之后按空闲队列复用，避免每次创建/销毁 DOM。
-const flyPool=[],flyBusy=new Set();
+const flyPool=[],flyBusy=new Set(),flyPending=[],flyAnimations=new Map();
+function visibleCardBox(entry){
+ if(!active||!batch||!entry?.element.isConnected)return null;
+ const box=entry.element.getBoundingClientRect(),viewport=deck.getBoundingClientRect();
+ return box.bottom>viewport.top&&box.top<viewport.bottom&&box.right>viewport.left&&box.left<viewport.right?box:null;
+}
+function enqueueFly(play){
+ if(!active||!batch||!motion)return;
+ if(flyBusy.size<40)play();else flyPending.push(play);
+}
+function releaseFly(element,animation){
+ flyAnimations.set(element,animation);
+ animation.finished.catch(()=>{}).then(()=>{
+  if(flyAnimations.get(element)!==animation)return;
+  flyAnimations.delete(element);animation.cancel();element.classList.remove('g-fly-live');flyBusy.delete(element);
+  while(flyPending.length&&flyBusy.size<40)flyPending.shift()();
+ });
+}
+function cancelFlights(){
+ flyPending.length=0;
+ for(const [element,animation]of flyAnimations){animation.cancel();element.classList.remove('g-fly-live');}
+ flyAnimations.clear();flyBusy.clear();
+}
+deck.addEventListener('scroll',cancelFlights,{passive:true});
 function flyElement(){
  for(let i=0;i<flyPool.length;i++){const el=flyPool[i];if(!flyBusy.has(el)){flyBusy.add(el);return el;}}
  const el=document.createElement('span');el.className='g-fly-tag';document.body.append(el);flyPool.push(el);flyBusy.add(el);return el;
 }
 function flyPoolRun(label,bg,border,ink,from,to,remove,duration){
- if(flyCount>=40||!label)return;
+ if(!label)return;
+ enqueueFly(()=>{
  const el=flyElement();
  el.textContent=label;
  el.style.left=from.x+'px';el.style.top=from.y+'px';
@@ -299,25 +325,26 @@ function flyPoolRun(label,bg,border,ink,from,to,remove,duration){
  if(border)el.style.borderColor=border;else el.style.removeProperty('border-color');
  if(ink)el.style.color=ink;else el.style.removeProperty('color');
  el.classList.add('g-fly-live');
- flyCount+=1;
  const dx=to.x-from.x,dy=to.y-from.y;
  const animation=el.animate([{transform:'translate(-50%,-50%) scale(1)',opacity:1},{transform:`translate(calc(-50% + ${dx}px),calc(-50% + ${dy}px)) scale(${remove?1.15:.4})`,opacity:remove?.15:0}],{duration,easing:'cubic-bezier(.2,.7,.3,1)',fill:'forwards'});
- animation.finished.catch(()=>{}).then(()=>{animation.cancel();el.classList.remove('g-fly-live');flyBusy.delete(el);flyCount-=1;});
+ releaseFly(el,animation);
+ });
 }
 // 「清除」：先把该图现有标签在原地显示出来，再一起飞向落点缩没；元素同样走对象池。
 function flyScatter(rays){
  if(!batch||!rays)return;
  for(const ray of rays){
-  for(const label of (ray.labels||[]))flyPoolRun(label,ray.bg,ray.border,ray.ink,{x:ray.x1,y:ray.y1},{x:ray.x2,y:ray.y2},true,460);
+  const box=visibleCardBox(cards.get(ray.id));if(!box)continue;
+  const from={x:box.left+box.width/2,y:box.top+box.height*.46};
+  const to=ray.x2==null?from:{x:ray.x2,y:ray.y2};
+  for(const label of (ray.labels||[]))flyPoolRun(label,ray.bg,ray.border,ray.ink,from,to,true,460);
  }
 }
 // AI 贴标签：从工作台对应类型图标飞向目标卡片中心，到卡片时缩进并淡出。
 function flyApply(rays){
  if(!batch||!rays)return;
  for(const ray of rays){
-  const entry=[...cards.values()].find(item=>item.data.id===ray.id);
-  if(!entry)continue;
-  const box=entry.element.getBoundingClientRect();
+  const box=visibleCardBox(cards.get(ray.id));if(!box)continue;
   const from={x:ray.x1,y:ray.y1},to={x:box.left+box.width/2,y:box.top+box.height*.46};
   flyPoolRun(ray.label,ray.bg,ray.border,ray.ink,from,to,false,520);
  }
@@ -326,14 +353,13 @@ function flyApply(rays){
 function flyDetach(rays,target){
  if(!batch||!rays||!target)return;
  for(const ray of rays){
-  const entry=[...cards.values()].find(item=>item.data.id===ray.id);
-  if(!entry)continue;
-  const box=entry.element.getBoundingClientRect();
+  const box=visibleCardBox(cards.get(ray.id));if(!box)continue;
   flyPoolDetach(ray.label,ray.bg,ray.border,ray.ink,{x:box.left+box.width/2,y:box.top+box.height*.5},target);
  }
 }
 function flyPoolDetach(label,bg,border,ink,from,to){
- if(flyCount>=40||!label)return;
+ if(!label)return;
+ enqueueFly(()=>{
  const el=flyElement();
  el.textContent=label;
  el.style.left=from.x+'px';el.style.top=from.y+'px';
@@ -341,7 +367,6 @@ function flyPoolDetach(label,bg,border,ink,from,to){
  if(border)el.style.borderColor=border;else el.style.removeProperty('border-color');
  if(ink)el.style.color=ink;else el.style.removeProperty('color');
  el.classList.add('g-fly-live');
- flyCount+=1;
  const dx=to.x-from.x,dy=to.y-from.y;
  const animation=el.animate([
   {transform:'translate(-50%,-50%) scale(.72)',opacity:0,offset:0},
@@ -349,7 +374,8 @@ function flyPoolDetach(label,bg,border,ink,from,to){
   {transform:'translate(-50%,-54%) scale(1)',opacity:1,offset:.42},
   {transform:`translate(calc(-50% + ${dx}px),calc(-50% + ${dy}px)) scale(.34)`,opacity:0,offset:1}
  ],{duration:560,easing:'cubic-bezier(.3,.6,.25,1)',fill:'forwards'});
- animation.finished.catch(()=>{}).then(()=>{animation.cancel();el.classList.remove('g-fly-live');flyBusy.delete(el);flyCount-=1;});
+ releaseFly(el,animation);
+ });
 }
 function paintPoint(clientX,clientY){const r=deck.getBoundingClientRect();return {x:clientX-r.left,y:clientY-r.top+deck.scrollTop};}
 function segmentHits(a,b,x,y,w,h){
@@ -526,13 +552,18 @@ deck.addEventListener('lostpointercapture',finishGridPan);
 deck.addEventListener('auxclick',event=>{if(batch&&event.button===1)event.preventDefault();});
 const settingsPanel=tweak.querySelector('.controls');
 let panelFrame=0,panelWidth=0,panelCommand=0,panelUserInput=false,queueCommand=0,queueUserInput=false;
+let queueMetrics=null,panelVisible=null;
 function publishPanel(){
  panelFrame=0;
  if(batch){
-  send({type:'panelMetrics',visible:false});
-  send({type:'queueMetrics',viewport:deck.clientHeight,maximum:Math.max(0,deck.scrollHeight-deck.clientHeight),value:deck.scrollTop,command:queueCommand,userInput:queueUserInput});
+  if(panelVisible!==false){send({type:'panelMetrics',visible:false});panelVisible=false;}
+  const next={viewport:deck.clientHeight,maximum:Math.max(0,deck.scrollHeight-deck.clientHeight),value:deck.scrollTop,command:queueCommand};
+  if(queueUserInput||!queueMetrics||Object.keys(next).some(key=>next[key]!==queueMetrics[key])){
+   send({type:'queueMetrics',...next,userInput:queueUserInput});queueMetrics=next;
+  }
   queueUserInput=false;return;
  }
+ queueMetrics=null;panelVisible=null;
  if(!tweak.open){send({type:'panelMetrics',visible:false});return;}
  if(settingsPanel.scrollHeight<=settingsPanel.clientHeight){
   settingsPanel.classList.remove('continuous-scrollbar');settingsPanel.style.paddingRight='';
@@ -577,7 +608,7 @@ function recycleFrame(card){
  card.querySelector('.message').replaceChildren();card.querySelector('.g-tag').hidden=true;card.querySelector('.g-name').textContent='';card._artSize=null;
  if(card._entry)card._entry.data={index:-1,inboxName:'',ratio:1};
  card.style.visibility='hidden';card.style.pointerEvents='none';card.tabIndex=-1;card.setAttribute('aria-hidden','true');
- if(framePool.length<10)framePool.push(card);else card.remove();
+ card.remove();if(framePool.length<10)framePool.push(card);
 }
 function syncRingFrames(){
  const first=Math.max(0,Math.floor(pos)-4),last=Math.min(count-1,Math.ceil(pos)+4);
@@ -592,29 +623,20 @@ function syncRingFrames(){
   ringFrames.set(index,{element,data:{index,inboxName:'',ratio:1,placeholder:true,status:''}});deck.append(element);
  }
 }
+function renderBatchCard({element:card,data}){
+   card.dataset.mode='grid';card.style.opacity='';card.style.visibility='';
+   card.style.transform='none';if(!dealCards.has(data.id))card.style.zIndex='1';
+   card.style.setProperty('--g-shade','0');card.classList.toggle('g-selected',!!data.selected);card.classList.toggle('g-blocked',!!data.blocked);card.classList.toggle('g-wait',data.analyzed===false&&!data.analyzing);card.classList.toggle('g-run',!!data.analyzing);card.setAttribute('aria-pressed',String(!!data.selected));card.setAttribute('aria-label',(data.selected?'取消选择 ':'选择 ')+data.inboxName);
+   const art=card.querySelector('.g-art');art.style.width='100%';art.style.height='100%';
+   updateMessage(card,data,true);
+}
 function render(){
  syncRingFrames();
  if(!active||deckWidth<=0||deckHeight<=0)return;
  if(batch){
-  const g=gridGeometry();
-  for(const [id,{element:card,data}] of cards){
-   card.dataset.mode='grid';card.style.opacity='';card.style.visibility='';
-   card.style.width=g.width+'px';card.style.height=g.height+'px';
-   card.style.transform='translate3d('+(g.pad+(data.index%g.cols)*(g.width+g.gap))+'px,'+(g.pad+Math.floor(data.index/g.cols)*(g.height+g.gap))+'px,0)';if(!dealCards.has(id))card.style.zIndex='1';
-   card.style.setProperty('--g-shade','0');card.classList.toggle('g-selected',!!data.selected);card.classList.toggle('g-blocked',!!data.blocked);card.classList.toggle('g-wait',data.analyzed===false&&!data.analyzing);card.classList.toggle('g-run',!!data.analyzing);card.setAttribute('aria-pressed',String(!!data.selected));card.setAttribute('aria-label',(data.selected?'取消选择 ':'选择 ')+data.inboxName);
-   const art=card.querySelector('.g-art');art.style.width='100%';art.style.height='100%';
-   const tracked=dealCards.get(id),key=card.style.width+'|'+card.style.height+'|'+card.style.transform;
-   if(tracked&&tracked.key!==key){
-    // 动画中尺寸变化时更新真实卡片的终点，结束时不释放到旧坐标。
-    const frames=tracked.frame.effect.getKeyframes();
-    for(const frame of frames.slice(1)){frame.width=card.style.width;frame.height=card.style.height;}
-    frames[frames.length-1].transform=card.style.transform;tracked.frame.effect.setKeyframes(frames);
-    if(tracked.overlay){const images=tracked.overlay.effect.getKeyframes();for(const frame of images.slice(1)){frame.width=Math.max(1,g.width-18)+'px';frame.height=Math.max(1,g.height-40)+'px';}tracked.overlay.effect.setKeyframes(images);}
-    tracked.key=key;
-   }
-   updateMessage(card,data,true);
-  }
-  queueGrid();return;
+  const g=gridGeometry();deck.style.setProperty('--g-grid-cols',g.cols);deck.style.setProperty('--g-grid-height',g.height+'px');
+  for(const entry of cards.values())renderBatchCard(entry);
+  queuePanel();return;
  }
  const layoutKey=[deckWidth,deckHeight,design.angle,design.overlap,design.size,design.aspect].join(':');
  if(ringLayout?.key!==layoutKey){
@@ -679,12 +701,38 @@ document.addEventListener('drop',event=>{
  dragDepth=0;reportDrag(false);
  window.chrome.webview.postMessageWithAdditionalObjects({type:'files'},files);
 });
+function updatePreview(entry,data){
+ if(data.avg){
+  if(entry.element.dataset.avg!==data.avg){entry.element.dataset.avg=data.avg;entry.element.style.setProperty('--g-avg',data.avg);}
+ }else if(entry.element.dataset.avg){delete entry.element.dataset.avg;entry.element.style.removeProperty('--g-avg');}
+ if(data.src!==null)for(const img of entry.element.querySelectorAll('img:not(.g-deal-art)')){
+  if(data.src){
+   if(img.getAttribute('src')!==data.src){
+    img.classList.remove('g-loaded');const source=data.src;img.src=source;
+    img.decode().then(()=>{if(img.getAttribute('src')===source)img.classList.add('g-loaded');},()=>{});
+   }
+  }else{img.removeAttribute('src');img.classList.remove('g-loaded');}
+ }
+}
+function flushPreviews(){
+ previewFrame=0;
+ if(!active||!batch){previewUpdates.clear();return;}
+ let applied=0;
+ for(const [id,data]of previewUpdates){
+  previewUpdates.delete(id);const entry=cards.get(id);
+  if(!entry||data.viewGeneration!==viewGeneration||data.blocked!==entry.data.blocked)continue;
+  Object.assign(entry.data,{src:data.src,ratio:data.ratio,status:data.status,avg:data.avg});
+  updatePreview(entry,entry.data);updateMessage(entry.element,entry.data,true);
+  if(++applied>=4)break;
+ }
+ if(previewUpdates.size)previewFrame=requestAnimationFrame(flushPreviews);
+}
 window.chrome.webview.addEventListener('message',event=>{
  const state=event.data;
  if(state.type==='cancelPaint'){finishPaint(true);paintPending=null;return;}
- if(state.type==='flyTagApply'){flyApply(state.rays);return;}
- if(state.type==='flyTagDetach'){flyDetach(state.rays,state.target);return;}
- if(state.type==='flyTagScatter'){flyScatter(state.rays);return;}
+ if(state.type==='flyTagApply'){if(state.viewGeneration===viewGeneration)flyApply(state.rays);return;}
+ if(state.type==='flyTagDetach'){if(state.viewGeneration===viewGeneration)flyDetach(state.rays,state.target);return;}
+ if(state.type==='flyTagScatter'){if(state.viewGeneration===viewGeneration)flyScatter(state.rays);return;}
  if(state.type==='queueScroll'){
   if(!batch)return;
   queueCommand=state.command;deck.scrollTop=state.value;queuePanel();return;
@@ -710,21 +758,25 @@ window.chrome.webview.addEventListener('message',event=>{
   return;
  }
  if(state.type==='hoverTags'){showHover(state);return;}
+ if(state.type==='preview'){
+  if(!active||!batch||state.viewGeneration!==viewGeneration)return;
+  previewUpdates.set(state.id,state);if(!previewFrame)previewFrame=requestAnimationFrame(flushPreviews);
+  return;
+ }
  if(state.type!=='state')return;
+ if(state.cards.some(data=>cards.has(data.id)&&cards.get(data.id).data.blocked!==data.blocked))finishDeal();
  if(state.viewGeneration!==viewGeneration||!state.active||!state.interactive||!state.batch||state.tagTool||state.marker)closeHover();
  const resuming=state.active!==false&&!active;
  const nextGeneration=state.viewGeneration??0;
+ if(viewGeneration!==nextGeneration||!state.active||!state.batch||!state.motion||gridSize!==(state.gridSize||'medium'))cancelFlights();
  if(gridPan&&(viewGeneration!==nextGeneration||!state.active||!state.interactive||!state.batch||gridSize!==(state.gridSize||'medium')))finishGridPan();
  if(paintDrag&&(viewGeneration!==nextGeneration||state.tagTool!==tagTool||!state.active||!state.interactive||!state.batch))finishPaint(true);
  if(viewGeneration!==nextGeneration||state.batch||!state.active){clearTimeout(loadTimer);loadTimer=0;sampleAt=0;lastWindow=-1;lastDeferred=false;for(const {element}of ringFrames.values())recycleFrame(element);ringFrames.clear();}
  viewGeneration=nextGeneration;
+ for(const [id,data]of previewUpdates)if(data.viewGeneration!==viewGeneration||!state.active||!state.batch)previewUpdates.delete(id);
+ const toolChanged=tagTool!==(state.tagTool??null)||markerTool!==(state.marker??null)||tagLabel!==(state.tagLabel||'');
  tagTool=state.tagTool??null;markerTool=state.marker??null;tagLabel=state.tagLabel||'';
  tagBg=state.tagBg||'';tagBorder=state.tagBorder||'';tagInk=state.tagInk||'';
- // 退出喷涂时把卡片上残留的「✓ 标签」标记立刻还原成模型结果，不再等下次点到别的标签。
- if(!tagTool&&tagLabel){
-  tagLabel='';
-  if(!state.marker){document.body.classList.remove('tag-clearing');for(const entry of cards.values())showTagState(entry,!!entry.data.tagMatched);}
- }
  // 「清除」也算喷涂态，鼠标整块变成同样的十字准星；卡片不留「✓ 标签」标记。
  document.body.classList.toggle('tag-clearing',!!state.marker);
  document.body.classList.toggle('tag-painting',!!tagTool||!!state.marker);
@@ -732,6 +784,7 @@ window.chrome.webview.addEventListener('message',event=>{
  if(tagInk)document.documentElement.style.setProperty('--g-tag-ink',tagInk);
  if(tagBorder)document.documentElement.style.setProperty('--g-tag-line',tagBorder);
  document.body.classList.toggle('tag-painting',!!tagTool);
+ const completedPaint=state.interactive!==false?paintPending:null;
  if(state.interactive!==false)paintPending=null;
  if(!state.active||state.batch||!state.motion||state.count===0||(ringEntry&&ringEntry.index!==state.index))finishRing();
  active=state.active!==false;
@@ -753,16 +806,18 @@ window.chrome.webview.addEventListener('message',event=>{
  motion=state.motion;
  batch=state.batch===true;document.body.classList.toggle('batch',batch);deck.setAttribute('aria-label',batch?'待审核图片多选网格':'待归档图片圆环');
  paintCursor();
+ if(entering)deck.removeEventListener('wheel',onRingWheel);
+ if(leaving)deck.addEventListener('wheel',onRingWheel,{passive:false});
  if(entering||leaving){
   for(const {element}of cards.values())for(const animation of element.getAnimations())animation.cancel();
   if(raf){cancelAnimationFrame(raf);raf=0;}onDragEnd();if(raf){cancelAnimationFrame(raf);raf=0;}
   motionActive=false;hostScroll=false;suppressClick=false;dragScrolling=false;deck.classList.remove('g-scrolling','g-dragging');
-  tweak.open=false;deck.scrollTop=0;gridRange='';pos=goal=state.index;vel=0;gridSpace.style.height='0px';
+  tweak.open=false;deck.scrollTop=0;pos=goal=state.index;vel=0;
 
  }
  current=state.index;const first=!initialized,wasEmpty=count===0;count=state.count;if(first){design=state.design;initialized=true;}document.documentElement.style.colorScheme=state.theme;document.body.style.background=state.background;deck.style.setProperty('--g-surface',state.background);document.body.classList.toggle('ready',state.motion);
  const restoreRingFocus=ringKeyboardTarget!==null&&deck.contains(document.activeElement);
- const ids=new Set(state.cards.map(card=>card.id));for(const [id,entry] of cards)if(!ids.has(id)){recycleFrame(entry.element);cards.delete(id);}
+ if(!batch||state.snapshot!==false){const ids=new Set(state.cards.map(card=>card.id));for(const [id,entry] of cards)if(!ids.has(id)){recycleFrame(entry.element);cards.delete(id);}}
  for(const data of state.cards){
   let entry=cards.get(data.id);
   if(!entry){
@@ -781,24 +836,15 @@ window.chrome.webview.addEventListener('message',event=>{
    card.onkeydown=event=>{if(event.key==='ContextMenu'||(event.shiftKey&&event.key==='F10')){event.preventDefault();const box=card.getBoundingClientRect();context(entry.data,box.left+box.width/2,box.top+box.height/2);}};
    }
   }
+  if(batch&&state.snapshot!==false)deck.append(entry.element);
   entry.data=data;
   const painting=paintDrag?.indices.has(data.index)?paintDrag:paintPending?.indices.has(data.index)?paintPending:null;
   showTagState(entry,painting?!painting.remove:!!data.tagMatched);
   entry.element.querySelector('.g-name').textContent=data.inboxName;
   // 平均色仅作中性底板上的 10% 局部染色；无平均色时仍有完整底板。
-  if(data.avg){
-   if(entry.element.dataset.avg!==data.avg){entry.element.dataset.avg=data.avg;entry.element.style.setProperty('--g-avg',data.avg);}
-  }else if(entry.element.dataset.avg){delete entry.element.dataset.avg;entry.element.style.removeProperty('--g-avg');}
-  if(data.src!==null)for(const img of entry.element.querySelectorAll('img:not(.g-deal-art)')){
-   if(data.src){
-    if(img.getAttribute('src')!==data.src){
-     img.classList.remove('g-loaded');
-     const source=data.src;img.src=source;
-     img.decode().then(()=>{if(img.getAttribute('src')===source)img.classList.add('g-loaded');},()=>{});
-    }
-   }else{img.removeAttribute('src');img.classList.remove('g-loaded');}
-  }
+  updatePreview(entry,data);
  }
+ if(toolChanged||completedPaint)for(const entry of cards.values())if(toolChanged||completedPaint.indices.has(entry.data.index))showTagState(entry,!!entry.data.tagMatched);
  if(first||JSON.stringify(design)!==JSON.stringify(state.design))settings();queuePanel();
  if(first){pos=goal=state.index;lastReported=lastSent=state.index;}
  // 宿主主动选中（卡片点击/外部选中）直接生效；只有本地滚动的旧回声需要被过滤。
@@ -806,9 +852,9 @@ window.chrome.webview.addEventListener('message',event=>{
  if(count===0){pos=goal=vel=0;}
  else{goal=Math.max(0,Math.min(count-1,goal));pos=Math.max(0,Math.min(count-1,pos));}
  if(active&&!batch&&motion&&count>0&&(first||resuming||leaving||wasEmpty))startRing();
- render();
+ if(batch&&state.snapshot===false&&!resized&&!entering&&!resuming&&!toolChanged){for(const data of state.cards){const entry=cards.get(data.id);if(entry)renderBatchCard(entry);}}else render();
  focusRingKeyboardTarget(restoreRingFocus);
- if(batch&&resized&&!entering){const g=gridGeometry();gridRange='';gridSpace.style.height=(g.pad*2+Math.ceil(count/g.cols)*(g.height+g.gap)-g.gap)+'px';deck.scrollTop=Math.floor(anchor/g.cols)*(g.height+g.gap);queueGrid();}
+ if(batch&&resized&&!entering){const g=gridGeometry();deck.scrollTop=Math.floor(anchor/g.cols)*(g.height+g.gap);queuePanel();}
  if(entering&&motion)startDeal(snapshot);
  if(active&&(first||resuming||leaving||wasEmpty)&&!batch&&!ringEntry)send({type:'settled',index:state.index});
 });
@@ -895,10 +941,9 @@ function syncSelection(){
  lastReported=index;lastSent=index;
  send({type:'select',id:entry.data.id,seq:++sentSeq});
 }
-deck.addEventListener('wheel',event=>{
+function onRingWheel(event){
  if(!active)return;
  if(ringEntry)finishRing();
- if(batch){if(dealLayer)event.preventDefault();return;}
  if(initialized===false||count<=1)return;
  const unit=event.deltaMode===1?16:event.deltaMode===2?deck.clientHeight:1;
  const raw=event.deltaY*unit;
@@ -910,7 +955,8 @@ deck.addEventListener('wheel',event=>{
  hostScroll=false;scrollSettle=true;beginMotion();
  goal=target;
  mode='wheel';wheelAt=performance.now();wake();
-},{passive:false});
+}
+deck.addEventListener('wheel',onRingWheel,{passive:false});
 // 左键拖动：向下拖上一张、向上拖下一张；松手后按拖动速度继续冲一段再吸附。
 function onDragMove(event){
  if(!deckDrag)return;
@@ -1003,6 +1049,13 @@ document.getElementById('reset').onclick=()=>{design={overlap:67,size:95,aspect:
 // 点击设置面板以外的任何位置都收起，Esc 同样可以关闭。
 document.addEventListener('pointerdown',event=>{if(tweak.open&&!tweak.contains(event.target))tweak.open=false;},true);
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&tweak.open){tweak.open=false;tweak.querySelector('summary').focus();}});
-new ResizeObserver(()=>{deckWidth=deck.clientWidth;deckHeight=deck.clientHeight;ringLayout=null;render();}).observe(deck);settings();send({type:'ready'});
+new ResizeObserver(()=>{
+ const width=deck.clientWidth,height=deck.clientHeight;
+ if(width===deckWidth&&height===deckHeight)return;
+ // 切换 Grid 的 padding 会改变观察到的内容尺寸，不代表视口改变。
+ // 发牌准备阶段继续等待稳定；已播放时真实尺寸变化才结束动画并落位。
+ if(batch&&dealLayer&&dealCards.size)finishDeal();
+ cancelFlights();deckWidth=width;deckHeight=height;ringLayout=null;render();
+}).observe(deck);settings();send({type:'ready'});
 })();
 </script></body></html>

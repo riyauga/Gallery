@@ -344,7 +344,7 @@ public sealed class FolderMap
         return Sanitize(ordered[0]);
     }
 
-    /// <summary>标签名 → 目录名：去掉 Windows 非法字符与前缀 @，空白/点/下划线压成一个，统一小写。</summary>
+    /// <summary>标签名 → 目录名：去掉 Windows 非法字符与前缀 @，空白/点/下划线压成一个，保留原有大小写。</summary>
     public static string Sanitize(string name)
     {
         var sb = new StringBuilder(name.Length);
@@ -354,7 +354,7 @@ public sealed class FolderMap
             sb.Append(IsIllegal(ch) ? ' ' : ch);
         }
         var collapsed = Regex.Replace(sb.ToString().Trim().Trim('.'), @"[\s_.]+", "_").Trim('_');
-        return collapsed.ToLowerInvariant();
+        return collapsed;
     }
 
     private static string CleanRuleFolder(string folder)

@@ -1,4 +1,4 @@
-using Microsoft.UI.Input;
+﻿using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -179,14 +179,28 @@ public sealed partial class GalleryPage : UserControl
         WireCommandBarFlyouts();
         FilterButton.Flyout.Closing += (sender, _) => _filterFlyoutTarget = sender.Target as Control;
         Bar.LayoutUpdated += (_, _) => RestoreFilterFlyoutFocus();
-        Unloaded += (_, _) => _filterFlyoutTarget = null;
+        Unloaded += (_, _) =>
+        {
+            _filterFlyoutTarget = null;
+            if (_overflowPopup is { } popup) popup.Closed -= OverflowPopup_Closed;
+            _overflowPopup = null;
+        };
     }
 
     /// <summary>
     /// 各二级菜单与「更多」溢出菜单互斥，同时只挂一个；保留原生键盘焦点视觉。
     /// </summary>
+    private bool _overflowCommandExecuted;
+    private Popup? _overflowPopup;
+
     private void WireCommandBarFlyouts()
     {
+        foreach (var command in Bar.SecondaryCommands.OfType<AppBarButton>())
+            command.Click += (_, _) => _overflowCommandExecuted = true;
+        Bar.Closed += (_, _) =>
+        {
+            if (_overflowPopup is null) RestoreOverflowFocus();
+        };
         var flyouts = new[] { SortButton.Flyout, FilterButton.Flyout, LayoutButton.Flyout, MoveCopyButton.Flyout };
         foreach (var flyout in flyouts)
         {
@@ -202,11 +216,47 @@ public sealed partial class GalleryPage : UserControl
             };
         }
 
-        Bar.Opened += (_, _) =>
+        Bar.Opening += (_, _) =>
         {
+            _overflowCommandExecuted = false;
             foreach (var flyout in flyouts) flyout?.Hide();
         };
+        Bar.Closing += (_, _) =>
+        {
+            _overflowPopup = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot)
+                .FirstOrDefault(p => p.IsOpen && p.Child is FrameworkElement { Name: "OverflowContentRoot" });
+            if (_overflowPopup is { } popup) popup.Closed += OverflowPopup_Closed;
+        };
     }
+
+    // CommandBar.Closed 先于原生溢出弹层的收起／回焦，等真正 Popup.Closed 后再确定落点。
+    private void OverflowPopup_Closed(object? sender, object args)
+    {
+        if (_overflowPopup is { } popup) popup.Closed -= OverflowPopup_Closed;
+        _overflowPopup = null;
+        RestoreOverflowFocus();
+    }
+
+    private void RestoreOverflowFocus()
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            bool executed = _overflowCommandExecuted;
+            _overflowCommandExecuted = false;
+            if (!IsLoaded || !_active || DialogService.IsShowing || Bar.IsOpen) return;
+            if (Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot)
+                .Any(p => p.IsOpen && p.IsHitTestVisible && p.Child is not ToolTip)) return;
+            var focus = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
+            // 外部控件已接管焦点时不覆盖它；自动误入搜索会被搜索框转交给 FocusAnchor。
+            bool inCommandBar = false;
+            for (var node = focus; node is not null; node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node))
+                if (ReferenceEquals(node, Bar)) { inCommandBar = true; break; }
+            if (focus is not null && !inCommandBar && !ReferenceEquals(focus, FocusAnchor)) return;
+            if (executed) FocusAnchor.Focus(FocusState.Pointer);
+            else FindCommandBarMoreButton(Bar)?.Focus(FocusState.Programmatic);
+        });
+    }
+
 
     private Control? _filterFlyoutTarget;
 

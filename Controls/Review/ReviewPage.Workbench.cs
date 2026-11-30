@@ -1273,6 +1273,9 @@ public sealed partial class ReviewPage
         if (_batchSelected.Count > 0)
         {
             ExitPaintMode();
+            // 批量点击只退出喷涂，仍观察本次分发的标签及其匹配卡片。
+            _observedTag = tag;
+            UpdateTagToolState();
             TiltPaletteTag(tag);
             // 混合状态先补齐；全都有时再次左击删除；右键始终删除。动画落点就是刚点的这颗标签。
             _paintTask = ApplyTagStrokeAsync(tag, _batchSelected.ToArray(), remove, toggleSelection: !remove, flyAnchor: chipAnchor);
@@ -1658,14 +1661,11 @@ public sealed partial class ReviewPage
                 pair.Key == "rating" ? RatingText.Level(name) : name)))
             .ToArray();
         if (labels.Length == 0) return;
-        var box = _carousel.CardBox(change.Id);
-        if (box is null) return;
-        var target = _clearFlyTarget is { } point ? point : new Point(box.Value.X + box.Value.Width / 2, box.Value.Y + box.Value.Height / 2);
         _carousel.FlyTagScatter(labels.Select(tag =>
         {
             var colors = TagColors.Get(tag.Category, ActualTheme == ElementTheme.Dark);
-            return new ReviewCarousel.ScatterRay([tag.Display], box.Value.X + box.Value.Width / 2, box.Value.Y + box.Value.Height * .46,
-                target.X, target.Y, colors.Bg, colors.Border, colors.Fg);
+            return new ReviewCarousel.ScatterRay(change.Id, [tag.Display], _clearFlyTarget?.X,
+                _clearFlyTarget?.Y, colors.Bg, colors.Border, colors.Fg);
         }).ToArray());
     }
 

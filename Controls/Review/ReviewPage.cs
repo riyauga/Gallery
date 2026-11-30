@@ -1,6 +1,7 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
+using System.Threading.Channels;
 using Gallery.Controls.Tags;
 using Gallery.Services;
 using Microsoft.UI;
@@ -1373,15 +1374,24 @@ public sealed partial class ReviewPage : Grid
     /// 对一条待归档记录跑一次完整识别并写回：角色/作品顶替（模型没给就保留原值）、类型合并去重、分级替换。
     /// 返回错误文本，空串表示成功。
     /// </summary>
-    private static (string Error, string Rating, string Device) ApplyModelToRow(StoreService store, int id)
+    private static (string Error, string Rating, string Device) ApplyModelToRow(StoreService store, int id,
+        PixaiScorer? scorer = null, PixaiScorer.PreparedImage? prepared = null)
     {
-        var scorer = PixaiScorer.TryCreate(AppService.Settings.Settings.nsfw_model_dir, out var error);
-        if (scorer is null) return (error, "", "");
+        if (scorer is null)
+        {
+            scorer = PixaiScorer.TryCreate(AppService.Settings.Settings.nsfw_model_dir, out var error);
+            if (scorer is null) return (error, "", "");
+        }
         var row = store.IngestRow(id);
         if (row is not { State: "pending" }) return ("记录已不在待归档", "", "");
-        var path = IngestReview.LocalPath(row);
-        if (!File.Exists(path)) return ("文件不存在：" + path, "", "");
-        var score = scorer.Score(path);
+        PixaiScore score;
+        if (prepared is not null) score = scorer.Score(prepared);
+        else
+        {
+            var path = IngestReview.LocalPath(row);
+            if (!File.Exists(path)) return ("文件不存在：" + path, "", "");
+            score = scorer.Score(path);
+        }
         var whitelist = Taxonomy.LoadKindWhitelist(AppService.Settings.Settings.kind_whitelist_path);
         var tags = IngestReview.Tags(row.Payload, row.Rating);
         ActiveAiTags.Apply(tags, score, whitelist);
@@ -1482,28 +1492,70 @@ public sealed partial class ReviewPage : Grid
         _status.Text = $"AI 分析中 0 / {ids.Length}…";
         try
         {
-            foreach (var id in ids)
+            var scorer = await Task.Run(() => PixaiScorer.TryCreate(AppService.Settings.Settings.nsfw_model_dir, out var error)
+                ?? throw new InvalidOperationException(error));
+            using var stop = new CancellationTokenSource();
+            var inputs = Channel.CreateBounded<(int Id, PixaiScorer.PreparedImage? Image, string Error)>(2);
+            // 两路 CPU 读取／解码，scorer 限制原尺寸浮点展开；容量 2 限制待推理输入，不复制模型会话。
+            var producer = Task.Run(async () =>
             {
-                if (AppService.IsShuttingDown) break;
-                _carousel.SetAnalyzing([id]);
-                var rows = _rows;
-                var at = rows.FindIndex(item => item.Id == id);
-                var before = at >= 0 ? IngestReview.Tags(rows[at].Payload, rows[at].Rating) : null;
-                var (error, _, _) = await Task.Run(() => ApplyModelToRow(store, id));
-                if (error.Length > 0) failures.Add($"#{id}：{error}");
-                done++;
-                _status.Text = $"AI 分析中 {done} / {ids.Length}…";
-                // 每张跑完立刻贴一张卡片的动画，而不是等整批结束。
-                ApplyRowTagUpdate(store, id);
-                var index = rows.FindIndex(item => item.Id == id);
-                if (before is not null && index >= 0)
-                    FlyTagApply(id, AddedLabels(before, IngestReview.Tags(rows[index].Payload, rows[index].Rating)));
+                try
+                {
+                    var workerCount = Math.Min(2, Environment.ProcessorCount);
+                    await Parallel.ForEachAsync(ids, new ParallelOptions { MaxDegreeOfParallelism = workerCount, CancellationToken = stop.Token }, async (id, token) =>
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (AppService.IsShuttingDown) return;
+                        var row = store.IngestRow(id);
+                        if (row is not { State: "pending" })
+                        {
+                            await inputs.Writer.WriteAsync((id, null, "记录已不在待归档"), token);
+                            return;
+                        }
+                        var path = IngestReview.LocalPath(row);
+                        var item = File.Exists(path)
+                            ? (id, scorer.Prepare(path, token), "")
+                            : (id, (PixaiScorer.PreparedImage?)null, "文件不存在：" + path);
+                        await inputs.Writer.WriteAsync(item, token);
+                    });
+                }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+                catch (Exception ex) { inputs.Writer.TryComplete(ex); }
+                finally { inputs.Writer.TryComplete(); }
+            });
+            try
+            {
+                await foreach (var item in inputs.Reader.ReadAllAsync())
+                {
+                    if (AppService.IsShuttingDown) break;
+                    var id = item.Id;
+                    _carousel.SetAnalyzing([id]);
+                    var rows = _rows;
+                    var at = rows.FindIndex(item => item.Id == id);
+                    var before = at >= 0 ? IngestReview.Tags(rows[at].Payload, rows[at].Rating) : null;
+                    var error = item.Error;
+                    if (item.Image is not null)
+                        (error, _, _) = await Task.Run(() => ApplyModelToRow(store, id, scorer, item.Image));
+                    if (error.Length > 0) failures.Add($"#{id}：{error}");
+                    done++;
+                    _status.Text = $"AI 分析中 {done} / {ids.Length}…";
+                    // 每张跑完立刻贴一张卡片的动画，而不是等整批结束。
+                    ApplyRowTagUpdate(store, id);
+                    var index = rows.FindIndex(item => item.Id == id);
+                    if (before is not null && index >= 0)
+                        FlyTagApply(id, AddedLabels(before, IngestReview.Tags(rows[index].Payload, rows[index].Rating)));
+                }
+            }
+            finally
+            {
+                stop.Cancel();
+                await producer;
             }
             FinishAiRows(store, ids);
             _status.Text = $"AI 分析完成 {done - failures.Count} 张，失败 {failures.Count} 张"
                 + (failures.Count > 0 ? "\n" + string.Join("\n", failures.Take(3)) : "");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException
             or Microsoft.ML.OnnxRuntime.OnnxRuntimeException or Microsoft.Data.Sqlite.SqliteException
             or SixLabors.ImageSharp.UnknownImageFormatException or SixLabors.ImageSharp.InvalidImageContentException)
         {

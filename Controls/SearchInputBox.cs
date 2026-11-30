@@ -85,6 +85,17 @@ public sealed class SearchInputBox : UserControl
         });
         Content = _input;
         GettingFocus += SearchBox_GettingFocus;
+        Loaded += (_, _) =>
+        {
+            _focusRoot = XamlRoot.Content;
+            _focusRoot.PreviewKeyDown += TrackSearchTab;
+        };
+        Unloaded += (_, _) =>
+        {
+            if (_focusRoot is not null) _focusRoot.PreviewKeyDown -= TrackSearchTab;
+            _focusRoot = null;
+            _tabFocusRequested = false;
+        };
         _input.PreviewKeyDown += Input_PreviewKeyDown;
         _input.TextChanged += (_, _) => EndSuggestionNavigation();
         _input.QuerySubmitted += (sender, args) =>
@@ -275,32 +286,35 @@ public sealed class SearchInputBox : UserControl
         _shouldFocusBeOnSearch = false;
     }
 
+    private UIElement? _focusRoot;
+    private bool _tabFocusRequested;
+    private int _tabRequestVersion;
+
+    private void TrackSearchTab(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key != VirtualKey.Tab || args.Handled) return;
+        _tabFocusRequested = true;
+        int version = ++_tabRequestVersion;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (version == _tabRequestVersion) _tabFocusRequested = false;
+        });
+    }
+
     private void SearchBox_GettingFocus(UIElement sender, GettingFocusEventArgs args)
     {
-        var intentionalEntry = _shouldFocusBeOnSearch || args.FocusState == FocusState.Keyboard
+        bool intentionalEntry = _shouldFocusBeOnSearch || _tabFocusRequested
+            && args.FocusState == FocusState.Keyboard
             && args.Direction is FocusNavigationDirection.Next or FocusNavigationDirection.Previous;
-        if (PreventAutomaticFocus &&
-            !IsFocusOnSearchIntentional(args.OldFocusedElement, args.FocusState, args.Direction))
+        if (PreventAutomaticFocus && !intentionalEntry && !ContainsFocus(args.OldFocusedElement))
         {
-            if (DefaultFocusAnchor is null || !args.TrySetNewFocusedElement(DefaultFocusAnchor))
-                args.TryCancel();
+            if (DefaultFocusAnchor is null || !args.TrySetNewFocusedElement(DefaultFocusAnchor)) args.TryCancel();
             args.Handled = true;
         }
         _shouldFocusBeOnSearch = false;
+        _tabFocusRequested = false;
         if (!args.Handled && (!PreventAutomaticFocus || intentionalEntry))
             FocusEntered?.Invoke(this, EventArgs.Empty);
-    }
-
-    private bool IsFocusOnSearchIntentional(DependencyObject? oldFocusObject,
-        FocusState focusState, FocusNavigationDirection focusDirection)
-    {
-        if (_shouldFocusBeOnSearch) return true;
-        if (ContainsFocus(oldFocusObject)) return true;
-        if (focusState is FocusState.Programmatic or FocusState.Unfocused) return false;
-        if (focusDirection is FocusNavigationDirection.Next or FocusNavigationDirection.Previous) return true;
-        if ((focusState is FocusState.Pointer or FocusState.Keyboard) && IsFromKnownFocusStealingSubtree(oldFocusObject))
-            return false;
-        return true;
     }
 
     private bool ContainsFocus(DependencyObject? focusedElement)
@@ -310,15 +324,4 @@ public sealed class SearchInputBox : UserControl
         return false;
     }
 
-    private bool IsFromKnownFocusStealingSubtree(DependencyObject? oldFocusObject)
-    {
-        for (var parent = oldFocusObject is null ? null : VisualTreeHelper.GetParent(oldFocusObject);
-             parent is not null; parent = VisualTreeHelper.GetParent(parent))
-        {
-            if (ReferenceEquals(parent, DefaultFocusAnchor) ||
-                parent is PhotoGalleryPanel or ToastHost or TeachingTip or PreviewOverlay)
-                return true;
-        }
-        return false;
-    }
 }

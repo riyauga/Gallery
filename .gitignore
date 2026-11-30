@@ -27,3 +27,10 @@ crash.log
 /models/
 /archive/
 /.staging/
+
+# Markdown 文档默认仅在本地维护；仅上传面向用户的说明和第三方声明
+*.md
+!README.md
+!/USER_GUIDE.md
+!/RELEASE_NOTES.md
+!/THIRD_PARTY_NOTICES.md
