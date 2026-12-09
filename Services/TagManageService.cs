@@ -35,7 +35,7 @@ public static class TagManageService
     private static readonly string SelectColumns = """
         SELECT t.id,t.category,t.name,COALESCE(p.zh,''),COALESCE(p.en,''),
                COALESCE(i.identity_key,''),COALESCE(i.link_status,''),
-               (SELECT COUNT(*) FROM image_tags it WHERE it.tag_id=t.id),
+               (SELECT COUNT(*) FROM image_tags it JOIN images img ON img.id=it.image_id WHERE it.tag_id=t.id AND img.missing=0),
                (SELECT COUNT(*) FROM tag_aliases a WHERE a.tag_id=t.id)
         FROM tags t
         LEFT JOIN tag_profiles p ON p.tag_id=t.id
@@ -58,7 +58,7 @@ public static class TagManageService
             {SelectColumns}
             WHERE {KeywordFilter}
               AND ($c='' OR t.category=$c)
-              AND ($zero=1 OR EXISTS(SELECT 1 FROM image_tags it2 WHERE it2.tag_id=t.id))
+              AND ($zero=1 OR EXISTS(SELECT 1 FROM image_tags it2 JOIN images img ON img.id=it2.image_id WHERE it2.tag_id=t.id AND img.missing=0))
             -- 默认按关联图片数降序：入口进来先看到在用的标签，而不是按分类字母序排在前面的作者。
             ORDER BY 8 DESC,t.category,t.name COLLATE NOCASE
             """;
@@ -85,7 +85,7 @@ public static class TagManageService
             LEFT JOIN tag_profiles p ON p.tag_id=t.id
             LEFT JOIN tag_identities i ON i.tag_id=t.id
             WHERE {KeywordFilter}
-              AND ($zero=1 OR EXISTS(SELECT 1 FROM image_tags it2 WHERE it2.tag_id=t.id))
+              AND ($zero=1 OR EXISTS(SELECT 1 FROM image_tags it2 JOIN images img ON img.id=it2.image_id WHERE it2.tag_id=t.id AND img.missing=0))
             GROUP BY t.category
             """;
         cmd.Parameters.AddWithValue("$q", keyword);
@@ -103,7 +103,7 @@ public static class TagManageService
         cmd.CommandText = """
             SELECT t.id,t.category,t.name,COALESCE(p.zh,''),COALESCE(p.en,''),
                    COALESCE(i.identity_key,''),COALESCE(i.link_status,''),COALESCE(i.source,''),
-                   (SELECT COUNT(*) FROM image_tags it WHERE it.tag_id=t.id)
+                   (SELECT COUNT(*) FROM image_tags it JOIN images img ON img.id=it.image_id WHERE it.tag_id=t.id AND img.missing=0)
             FROM tags t
             LEFT JOIN tag_profiles p ON p.tag_id=t.id
             LEFT JOIN tag_identities i ON i.tag_id=t.id

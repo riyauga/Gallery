@@ -2504,7 +2504,7 @@ public sealed partial class StoreService : IDisposable
         {
             cmd.CommandText =
                 "SELECT t.id,t.name,t.color,COALESCE(t.category,'custom')," +
-                (requested is null ? "(SELECT COUNT(*) FROM image_tags it WHERE it.tag_id=t.id) AS c," : "0 AS c,") +
+                (requested is null ? "(SELECT COUNT(*) FROM image_tags it JOIN images i ON i.id=it.image_id WHERE it.tag_id=t.id AND i.missing=0) AS c," : "0 AS c,") +
                 "CASE WHEN personal.zh IS NOT NULL THEN COALESCE(e.zh,'') ELSE COALESCE(p.zh,'') END," +
                 "CASE WHEN personal.en IS NOT NULL THEN COALESCE(e.en,'') ELSE COALESCE(p.en,'') END,COALESCE(p.entity_key,'')," +
                 "COALESCE(e.identity_key,''),COALESCE(e.game_key,'')," +

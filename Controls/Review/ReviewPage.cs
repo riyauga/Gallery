@@ -114,6 +114,7 @@ public sealed partial class ReviewPage : Grid
     private readonly HashSet<int> _analyzing = [];
     private readonly ConcurrentQueue<int> _basicsExtras = new();
     private Action? _ratingRebuild;
+    private Action? _workRebuild;
     private string _batchRatingSummary = "";
     private int _singleIndexBeforeBatch;
     private bool BatchMultiple => _batchMode && _batchSelected.Count > 1;
@@ -236,8 +237,9 @@ public sealed partial class ReviewPage : Grid
         };
         _carousel.MotionChanged += moving =>
         {
-            _detailsHost.Opacity = moving ? 0 : 1;
-            _detailsHost.IsHitTestVisible = !moving;
+            var hideDetails = moving && !_batchMode;
+            _detailsHost.Opacity = hideDetails ? 0 : 1;
+            _detailsHost.IsHitTestVisible = !hideDetails;
         };
         _carousel.ClearSelectionRequested += ClearBatchSelection;
         _carousel.SelectAllRequested += SelectAllBatch;
@@ -860,6 +862,7 @@ public sealed partial class ReviewPage : Grid
         _tagInputs.Clear();
         _ratingBadge = null;
         _ratingRebuild = null;
+        _workRebuild = null;
         for (var i = 0; i < IngestReview.Categories.Length; i++)
             BuildTagGroup(IngestReview.Categories[i], IngestReview.Titles[i]);
         foreach (var (category, text) in pending)
@@ -885,10 +888,14 @@ public sealed partial class ReviewPage : Grid
         _batchAnchorIndex = null;
         _batchRatingSummary = "";
         _tagGroups.Children.Clear(); _tagInputs.Clear();
+        _workRebuild = null;
         ++_selectionGeneration;
         _carousel.SetBatchMode(enabled, _batchSelected, enabled ? null : _singleIndexBeforeBatch);
         if (enabled)
         {
+            // 切换会取消圆环运动，不再保证收到停稳通知；工作台必须立即恢复显示和交互。
+            _detailsHost.Opacity = 1;
+            _detailsHost.IsHitTestVisible = true;
             _ = ResolveSavedPaletteLabelsAsync();
             RenderBatchSelection(true);
         }
@@ -980,6 +987,7 @@ public sealed partial class ReviewPage : Grid
         _tagInputs.Clear();
         _ratingBadge = null;
         _ratingRebuild = null;
+        _workRebuild = null;
         _destinationEdited = false;
         if (_selected is not { } row)
         {
@@ -1152,6 +1160,7 @@ public sealed partial class ReviewPage : Grid
         var chipVersion = 0;
         Rebuild();
         if (category == "rating") _ratingRebuild = Rebuild;
+        if (category == "work") _workRebuild = Rebuild;
         if (category != "rating")
         {
             var search = new SearchInputBox { EnableSuggestionTabNavigation = true, PlaceholderText = $"输入或搜索{title}…", MinWidth = 0, IsEnabled = _state == "pending" };
@@ -1196,7 +1205,11 @@ public sealed partial class ReviewPage : Grid
                     ? SuggestWorkForCharacter(name, args.ChosenSuggestion as TagSuggestion)
                     : "";
                 SaveTags(category == "rating");
-                if (autoWork.Length > 0) _status.Text = $"已保存，并按角色补上作品：{autoWork}";
+                if (autoWork.Length > 0)
+                {
+                    _status.Text = $"已保存，并按角色补上作品：{autoWork}";
+                    _workRebuild?.Invoke();
+                }
                 Rebuild();
                 search.Text = "";
                 search.ItemsSource = null;

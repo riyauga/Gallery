@@ -7,7 +7,6 @@ using SixLabors.ImageSharp.Processing;
 using System.Diagnostics;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Graphics.Imaging;
-using Windows.Storage;
 
 namespace Gallery.Services;
 
@@ -361,8 +360,9 @@ public static class ImageLoader
     private static async Task<Pixels> DecodePixelsAsync(string path, int edge, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var file = await StorageFile.GetFileFromPathAsync(path);
-        using var input = await file.OpenReadAsync(); var decoder = await BitmapDecoder.CreateAsync(input);
+        // .NET 文件流支持长路径，避免 StorageFile 的路径长度限制；仍由系统解码器解码。
+        using var file = File.OpenRead(path);
+        using var input = file.AsRandomAccessStream(); var decoder = await BitmapDecoder.CreateAsync(input);
         double scale = Math.Min(1, (double)edge / Math.Max(decoder.PixelWidth, decoder.PixelHeight));
         uint width = Math.Max(1, (uint)Math.Round(decoder.PixelWidth * scale)), height = Math.Max(1, (uint)Math.Round(decoder.PixelHeight * scale));
         var transform = new BitmapTransform { ScaledWidth = width, ScaledHeight = height, InterpolationMode = BitmapInterpolationMode.Fant };

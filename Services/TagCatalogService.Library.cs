@@ -344,7 +344,7 @@ public sealed partial class TagCatalogService
     {
         using var cmd = Query(conn, tx, """
             WITH entities AS MATERIALIZED (SELECT * FROM catalog_effective_entities WHERE kind=$kind)
-            SELECT t.id,t.name,(SELECT COUNT(*) FROM image_tags it WHERE it.tag_id=t.id),
+            SELECT t.id,t.name,(SELECT COUNT(*) FROM image_tags it JOIN images img ON img.id=it.image_id WHERE it.tag_id=t.id AND img.missing=0),
                    COALESCE(NULLIF(ti.identity_key,''),e.identity_key,''),COALESCE(NULLIF(g.zh,''),NULLIF(g.en,''),NULLIF(e.zh,''),NULLIF(e.en,''),''),
                    t.category,COALESCE(t.tag_key,''),
                    COALESCE(CASE WHEN t.category='work' THEN e.game_key

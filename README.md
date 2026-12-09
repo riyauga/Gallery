@@ -7,7 +7,7 @@ Windows 11 x64 桌面图库：按日期浏览图片和视频、打标签、整�
 ### 1. 下载
 
 - 程序本体（必选）：[GitHub 发布页](https://github.com/riyauga/Gallery/releases) 下载安装包或免安装 ZIP。
-- [资料库（可选）](https://github.com/riyauga/Gallery/releases/download/v1.5.2/Gallery-1.5.2-catalog.zip)：作品、角色、别名和登场关系。
+- [资料库（可选）](https://github.com/riyauga/Gallery/releases/download/v1.6.3/Gallery-1.6.3-catalog.zip)：作品、角色、别名和登场关系。
 - [识别模型（可选）](https://github.com/riyauga/Gallery/releases/download/v1.4.1/Gallery-1.4.1-pixai-tagger-v1.0.zip)：约 900 MB，自动打角色／作品／类型标签。模型来自 PixAI，请遵守其授权条款。
 
 ### 2. 安装与浏览器插件
