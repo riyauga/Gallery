@@ -16,6 +16,9 @@ validation/
 # 开发验证与原型草稿（不新增跟踪；已跟踪的验证入口仍保留）
 Development/
 
+# 稀疏包构建临时目录
+tools/sparse/.work/
+
 # 崩溃日志
 crash.log
 
@@ -34,3 +37,7 @@ crash.log
 !/USER_GUIDE.md
 !/RELEASE_NOTES.md
 !/THIRD_PARTY_NOTICES.md
+
+# Signing keys
+*.pfx
+*.p12

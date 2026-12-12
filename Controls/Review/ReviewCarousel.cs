@@ -193,6 +193,7 @@ internal sealed class ReviewCarousel : Grid
             // 加入可视树后 WebView2 会自动初始化；在同一 UI 回合内先绑定指定环境，避免默认环境抢先创建。
             if (_browser.Parent is null) Children.Insert(0, _browser);
             await _browser.EnsureCoreWebView2Async(environment);
+            if (AppService.IsShuttingDown) return;
             var core = _browser.CoreWebView2;
             Directory.CreateDirectory(_batchDisplayDirectory);
             core.SetVirtualHostNameToFolderMapping("review-cache.gallery", _batchDisplayDirectory, CoreWebView2HostResourceAccessKind.DenyCors);
@@ -391,6 +392,14 @@ internal sealed class ReviewCarousel : Grid
 
     /// <summary>丢掉「切走时记住的中心卡牌」：来了新图、宿主已改停最新时，返回页面不再还原旧中心。</summary>
     public void ForgetResumeCenter() => _resumeCenterId = null;
+
+    internal void CloseBrowser()
+    {
+        SetActive(false, releasePreviews: true);
+        _ready = false;
+        if (_browser.CoreWebView2 is { } core) core.WebMessageReceived -= OnMessage;
+        _browser.Close();
+    }
 
     public void SetActive(bool active, bool releasePreviews = false)
     {

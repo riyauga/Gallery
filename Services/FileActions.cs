@@ -210,7 +210,7 @@ public static class FileActions
 
     /// <summary>move_images：同盘改名/跨盘临时复制+md5 校验；同名拒绝；managed=1；双目录 sidecar。</summary>
     public static (List<int> Done, List<string> Errors) MoveImages(
-        StoreService store, IReadOnlyCollection<int> ids, string directory)
+        StoreService store, IReadOnlyCollection<int> ids, string directory, Action? onCleanupWarning = null)
     {
         directory = Path.GetFullPath(directory);
         if (!Directory.Exists(directory) || store.RootContaining(directory) is null)
@@ -260,7 +260,7 @@ public static class FileActions
                 if (copied)
                 {
                     try { File.Delete(source); }
-                    catch (IOException ex) { errors.Add($"{image.Name}：已移动，源副本未能清理：{ex.Message}"); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { onCleanupWarning?.Invoke(); errors.Add($"{image.Name}：已移动，源副本未能清理：{ex.Message}"); }
                 }
                 sync.Add((image.RootId, image.DirRel));
                 sync.Add((rootId, dirRel));

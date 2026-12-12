@@ -104,6 +104,8 @@ internal static class Program
             else throw new InvalidDataException("Unknown distribution");
             if (FileVersionInfo.GetVersionInfo(Path.Combine(target, "Gallery.exe")).ProductVersion?.Split('+')[0] != request.Version)
                 throw new InvalidDataException("Installed version mismatch");
+            // 刷新稀疏包身份（版本可能变化）。锁屏是辅助功能，注册失败不回滚更新。
+            RefreshSparseIdentity(target, request.DataRoot);
             foreach (var obsolete in oldFiles.Except(newFiles, StringComparer.OrdinalIgnoreCase).Where(f => !f.StartsWith("unins", StringComparison.OrdinalIgnoreCase)))
             {
                 var path = UpdateProtocol.Child(target, obsolete);
@@ -175,6 +177,45 @@ internal static class Program
             return 1;
         }
         finally { viewerGate?.Reset(); viewerGate?.Dispose(); launched?.Dispose(); }
+    }
+
+    /// <summary>刷新稀疏包身份：新版本可能更新了包内版本。失败不影响主更新。</summary>
+    private static void RefreshSparseIdentity(string target, string dataRoot)
+    {
+        try
+        {
+            var script = Path.Combine(target, "sparse-runtime", "install-sparse.ps1");
+            var msix = Path.Combine(target, "sparse-runtime", "Gallery-sparse.msix");
+            var cer = Path.Combine(target, "sparse-runtime", "gallery.cer");
+            if (!File.Exists(script) || !File.Exists(msix) || !File.Exists(cer)) return;
+            var psi = new ProcessStartInfo("powershell.exe")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = target,
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-ExecutionPolicy");
+            psi.ArgumentList.Add("Bypass");
+            psi.ArgumentList.Add("-File");
+            psi.ArgumentList.Add(script);
+            psi.ArgumentList.Add("-Msix");
+            psi.ArgumentList.Add(msix);
+            psi.ArgumentList.Add("-Cer");
+            psi.ArgumentList.Add(cer);
+            psi.ArgumentList.Add("-ExternalDir");
+            psi.ArgumentList.Add(target);
+            using var proc = Process.Start(psi);
+            if (proc is null) return;
+            if (!proc.WaitForExit(60000)) { proc.Kill(); return; }
+            if (proc.ExitCode != 0)
+                File.AppendAllText(Path.Combine(dataRoot, "fault.log"), $"{DateTimeOffset.UtcNow:O} sparse-identity exit={proc.ExitCode}\n");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            try { File.AppendAllText(Path.Combine(dataRoot, "fault.log"), $"{DateTimeOffset.UtcNow:O} sparse-identity {ex.GetType().Name}\n"); }
+            catch (IOException) { }
+        }
     }
 
     private static void NoLinks(string root, string path)

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 稀疏包清单：只给未打包的 Gallery.exe 授予包身份，不改变其运行方式。
+     版本由 tools/build-sparse.ps1 按 Gallery.Version.props 替换 __VERSION__。 -->
+<Package IgnorableNamespaces="uap uap10 rescap"
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities">
+  <Identity Name="Gallery" Publisher="CN=Gallery" Version="__VERSION__" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>Gallery</DisplayName>
+    <PublisherDisplayName>riyauga</PublisherDisplayName>
+    <Logo>sparse-runtime\sparse-logo.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+  </Properties>
+  <Resources>
+    <Resource Language="zh-cn" />
+  </Resources>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+  </Capabilities>
+  <Applications>
+    <Application Id="GalleryApp" Executable="Gallery.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements AppListEntry="none" DisplayName="Gallery" Description="Gallery 图片与视频" BackgroundColor="transparent" Square150x150Logo="sparse-runtime\sparse-logo.png" Square44x44Logo="sparse-runtime\GalleryIcon.png" />
+    </Application>
+  </Applications>
+</Package>

@@ -213,6 +213,57 @@ public sealed partial class ViewerWindow : Window
         _bottomBar.Height = ViewerChrome.BarHeight;
         Grid.SetRow(_bottomBar, 3);
         _root.Children.Add(_bottomBar);
+        Canvas.SetZIndex(_titleBar, 1);
+        _root.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_, e) =>
+        {
+            if (!_fullscreen || _editing || _collaging) return;
+            double y = e.GetCurrentPoint(_root).Position.Y;
+            _titleBar.Visibility = y <= ViewerChrome.TitleBarHeight ? Visibility.Visible : Visibility.Collapsed;
+            if (_item?.IsVideo == true) return;
+            var point = e.GetCurrentPoint(_surface).Position;
+            const double edge = EdgeArrowMargin + EdgeArrowSize;
+            bool nearArrow = Math.Abs(point.Y - _surface.ActualHeight / 2) <= edge &&
+                (point.X >= 0 && point.X <= edge ||
+                 point.X >= _surface.ActualWidth - edge && point.X <= _surface.ActualWidth);
+            if (nearArrow || y >= _root.ActualHeight - ViewerChrome.BarHeight)
+            {
+                _hideTools.Stop();
+                if (_bottomBar.Visibility != Visibility.Visible)
+                {
+                    _bottomBar.Visibility = Visibility.Visible;
+                    SetArrows(true);
+                }
+            }
+            else ScheduleHide();
+        }), true);
+        _root.PointerExited += (_, _) => { if (_fullscreen && !_editing && !_collaging) { _titleBar.Visibility = Visibility.Collapsed; ScheduleHide(); } };
+        _root.PreviewKeyDown += (_, e) =>
+        {
+            if (_fullscreen && !_editing && !_collaging && e.Key == VirtualKey.Tab)
+            {
+                _titleBar.Visibility = Visibility.Visible;
+                if (_item?.IsVideo != true)
+                {
+                    _bottomBar.Visibility = Visibility.Visible;
+                    SetArrows(true);
+                }
+                ScheduleHide();
+            }
+        };
+        _bottomBar.PointerEntered += (_, _) => _hideTools.Stop();
+        _bottomBar.PointerExited += (_, _) => ScheduleHide();
+        _hideTools.Tick += (_, _) =>
+        {
+            if (_zoomSlider.PointerCaptures is { Count: > 0 } ||
+                VisualTreeHelper.GetOpenPopupsForXamlRoot(_root.XamlRoot).Any(p => p.IsOpen && p.Child is not ToolTip)) return;
+            if (FocusManager.GetFocusedElement(_root.XamlRoot) is Control { FocusState: FocusState.Keyboard } focused)
+                for (DependencyObject? node = focused; node != null; node = VisualTreeHelper.GetParent(node))
+                    if (node == _bottomBar) return;
+            _hideTools.Stop();
+            _bottomBar.Visibility = Visibility.Collapsed;
+            SetArrows(false);
+        };
+        Closed += (_, _) => _hideTools.Stop();
     }
 
     /// <summary>
@@ -342,8 +393,8 @@ public sealed partial class ViewerWindow : Window
         _surface.Children.Add(_statusHost);
         _filmstrip.Visibility = Visibility.Collapsed;
 
-        _surface.PointerEntered += (_, _) => SetArrows(true);
-        _surface.PointerExited += (_, _) => SetArrows(false);
+        _surface.PointerEntered += (_, _) => { if (!_fullscreen || _item?.IsVideo == true) SetArrows(true); };
+        _surface.PointerExited += (_, _) => { if (!_fullscreen || _item?.IsVideo == true) SetArrows(false); };
         _surface.RightTapped += (_, e) =>
         {
             if (_busy || _suspended) return;
@@ -357,10 +408,6 @@ public sealed partial class ViewerWindow : Window
         return (previous, next);
     }
 
-    /// <summary>
-    /// 左右翻页：照照片实测，可点热区是 94 宽整条，但视觉只是中间一颗 32×32 小按钮。
-    /// 这里外层保持整条热区，内层画小按钮。
-    /// </summary>
     /// <summary>
     /// 左右翻页：照 Lightbox/NavigationControl.xbf 的原实现——
     /// 32×32 圆角底板（静止为亚克力、悬停 ControlStrongFill）、箭头 U+E76B/E76C、字号 16、
@@ -684,6 +731,12 @@ public sealed partial class ViewerWindow : Window
         _playback.SetNextAvailable(FindNextVideoIndex() >= 0);
         _playback.Visibility = video ? Visibility.Visible : Visibility.Collapsed;
         _playbackVisibility.SetEnabled(video);
+        if (_fullscreen && video)
+        {
+            _hideTools.Stop();
+            _bottomBar.Visibility = Visibility.Collapsed;
+        }
+        if (_fullscreen && !video) SetArrows(!missing && _bottomBar.Visibility == Visibility.Visible);
         if (missing) _filmstrip.Visibility = Visibility.Collapsed;
         if (_editEntry is not null) _editEntry.Visibility = missing || video ? Visibility.Collapsed : Visibility.Visible;
         RebuildRightGroup(video);
@@ -789,8 +842,8 @@ public sealed partial class ViewerWindow : Window
         bool hasNext = !_editing && index >= 0 && index < _files.Count - 1;
         _previousButton.Opacity = visible && hasPrevious ? 1 : 0;
         _nextButton.Opacity = visible && hasNext ? 1 : 0;
-        _previousButton.IsHitTestVisible = hasPrevious;
-        _nextButton.IsHitTestVisible = hasNext;
+        _previousButton.IsHitTestVisible = visible && hasPrevious;
+        _nextButton.IsHitTestVisible = visible && hasNext;
     }
 
     private void ToggleFit()
@@ -1103,6 +1156,14 @@ public sealed partial class ViewerWindow : Window
 
     // ---------- 全屏 / 投屏 / 关闭 ----------
 
+    private readonly DispatcherTimer _hideTools = new() { Interval = TimeSpan.FromSeconds(2) };
+    private bool _restoreInfo, _restoreStrip;
+
+    private void ScheduleHide()
+    {
+        if (_fullscreen && _bottomBar.Visibility == Visibility.Visible && !_hideTools.IsEnabled) _hideTools.Start();
+    }
+
     private void ToggleFullscreen()
     {
         _fullscreen = !_fullscreen;
@@ -1112,7 +1173,26 @@ public sealed partial class ViewerWindow : Window
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_fullscreenButton, _fullscreen ? "退出全屏" : "全屏");
         AppWindow.SetPresenter(_fullscreen ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default);
         _playbackVisibility.SetEnabled(_item?.IsVideo == true);
-        // 全屏只切换呈现方式，标题栏与底部栏保留：仍有可见的退出入口，Esc/F 同样可用。
+        _playback.SetFullscreen(_fullscreen);
+        if (_item?.IsVideo == false) SetArrows(true);
+        _hideTools.Stop();
+        Grid.SetRow(_contentRow, _fullscreen ? 0 : 2);
+        Grid.SetRowSpan(_contentRow, _fullscreen ? 4 : 1);
+        _titleBar.Visibility = _fullscreen ? Visibility.Collapsed : Visibility.Visible;
+        _bottomBar.Visibility = _fullscreen && _item?.IsVideo == true ? Visibility.Collapsed : Visibility.Visible;
+        if (_fullscreen)
+        {
+            _restoreInfo = _infoPane.Visibility == Visibility.Visible;
+            _restoreStrip = _filmstrip.Visibility == Visibility.Visible;
+            if (_restoreInfo) SetInfoPane(false);
+            if (_restoreStrip) ToggleFilmstrip();
+            ScheduleHide();
+        }
+        else
+        {
+            SetInfoPane(_restoreInfo);
+            if (_restoreStrip != (_filmstrip.Visibility == Visibility.Visible)) ToggleFilmstrip();
+        }
     }
 
     private async void Cast()
@@ -1277,11 +1357,11 @@ public sealed partial class ViewerWindow : Window
             e.Handled = true;
             return;
         }
-        if (shift) return;
+        if (shift && !(ctrl && e.Key == VirtualKey.L)) return;
 
         Func<Task>? action = null;
         if (ctrl && e.Key == VirtualKey.C && _item is not null) action = () => CopyAsync(_item.IsVideo != true, false);
-        else if (ctrl && _item?.IsVideo == false && e.Key is VirtualKey.L or VirtualKey.B)
+        else if (ctrl && _item?.IsVideo == false && (shift ? e.Key == VirtualKey.L : e.Key == VirtualKey.B))
             action = () => WallpaperAsync(e.Key == VirtualKey.L ? WallpaperTarget.LockScreen : WallpaperTarget.Desktop);
         else if (ctrl && (e.Key == (VirtualKey)0xBB || e.Key == VirtualKey.Add)) { _image.ZoomBy(1.2); e.Handled = true; return; }
         else if (ctrl && (e.Key == (VirtualKey)0xBD || e.Key == VirtualKey.Subtract)) { _image.ZoomBy(1 / 1.2); e.Handled = true; return; }

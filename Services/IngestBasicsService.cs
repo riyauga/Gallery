@@ -38,7 +38,7 @@ public sealed class IngestBasicsService
         try
         {
             var row = _store.IngestRow(id);
-            if (row is null || row.State is "ignored" or "missing")
+            if (row is null || row.State == "ignored")
                 return new BasicOutcome(false, "", "", false);
             var done = row.State == "done";
             var path = done
@@ -61,7 +61,7 @@ public sealed class IngestBasicsService
             // 读尺寸或排队期间用户可能已经手填了分级，甚至这张图已经归档；
             // 写库前后都以最新记录为准，归档后的路径改用图库里的当前位置。
             var current = _store.IngestRow(id);
-            if (current is null || current.State is "ignored" or "missing")
+            if (current is null || current.State == "ignored")
                 return new BasicOutcome(dimensionsChanged, "", "", false);
             if (!done && current.State == "done")
             {

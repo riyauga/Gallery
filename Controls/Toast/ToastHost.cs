@@ -24,12 +24,13 @@ public sealed class ToastHost : StackPanel
         HorizontalAlignment = HorizontalAlignment.Right;
         VerticalAlignment = VerticalAlignment.Bottom;
         Margin = new Thickness(0, 0, 18, 18);
-        IsHitTestVisible = false;
+
     }
 
     public void Show(string message, ToastKind kind = ToastKind.Info, string? detail = null)
     {
         var card = BuildCard(message, kind, detail);
+        card.IsHitTestVisible = false;
         Children.Add(card);
         while (Children.Count > MaxVisible)
             Children.RemoveAt(0);
@@ -41,6 +42,31 @@ public sealed class ToastHost : StackPanel
             if (Children.Contains(card)) Children.Remove(card);
         };
         timer.Start();
+    }
+
+    public void ShowModelSettings(Action open)
+    {
+        var card = BuildCard("尚未配置识别模型，前往 ", ToastKind.Pending, null);
+        var grid = (Grid)card.Child;
+        var title = (TextBlock)((ContentPresenter)grid.Children[1]).Content;
+        var link = new Microsoft.UI.Xaml.Documents.Hyperlink();
+        link.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "设置" });
+        title.Inlines.Add(link);
+        var scale = new ScaleTransform();
+        var line = new Border { Height = 3, VerticalAlignment = VerticalAlignment.Bottom,
+            Background = new SolidColorBrush(ColorFrom("#d08a2c")), RenderTransform = scale, Margin = new Thickness(8,0,8,0) };
+        Grid.SetColumn(line, 1);
+        grid.Children.Add(line);
+        var animation = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { From = 1, To = 0, Duration = TimeSpan.FromSeconds(2) };
+        var clock = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
+        Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(animation, scale);
+        Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(animation, "ScaleX");
+        clock.Children.Add(animation);
+        clock.Completed += (_, _) => Children.Remove(card);
+        link.Click += (_, _) => { clock.Stop(); Children.Remove(card); open(); };
+        Children.Add(card);
+        if (Children.Count > MaxVisible) Children.RemoveAt(0);
+        clock.Begin();
     }
 
     private static Border BuildCard(string message, ToastKind kind, string? detail)

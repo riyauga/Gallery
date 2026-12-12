@@ -1,4 +1,4 @@
-﻿using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
@@ -46,6 +46,16 @@ public sealed partial class PreviewOverlay : Grid
         InitializeComponent();
         VideoSeekPreview.Attach(VideoSeekSlider, VideoPlayer);
         _videoBarVisibility = new VideoBarVisibility(PhotoArea, VideoBar, VideoPlayer);
+        // 图片底部缩放条：空闲 2 秒自动隐藏，非全屏/全屏统一。
+        _zoomIdleTimer.Tick += (_, _) =>
+        {
+            _zoomIdleTimer.Stop();
+            // 全屏布局变化后静止指针可能没有补发进入事件。
+            _zoomPointerInside = MainWindow.Instance?.IsCursorOver(ZoomBarHost) == true;
+            if (KeepZoomBarVisible) return;
+            HideZoomBar();
+        };
+        Unloaded += (_, _) => _zoomIdleTimer.Stop();
         _videoInput = new VideoPlaybackInput(VideoPlayer, this, () => SetFullscreen(!_fullscreen), direction =>
         {
             int next = FindAdjacentVideoIndex(direction);
@@ -75,12 +85,13 @@ public sealed partial class PreviewOverlay : Grid
                 Detail.ClearTagTextSelection();
             DispatcherQueue.TryEnqueue(() =>
             {
-                TryHideZoomBar();
+                RefreshZoomIdle();
                 if (_fullscreen && !_topBarHovered) HideTopBar();
             });
         }), true);
-        ZoomBar.GotFocus += (_, _) => ShowZoomBar();
-        ZoomBar.LostFocus += (_, _) => DispatcherQueue.TryEnqueue(TryHideZoomBar);
+        ZoomBar.GotFocus += (_, _) => { if (_keyboardChrome) ShowZoomBar(); };
+        ZoomSlider.AddHandler(PointerCaptureLostEvent, new PointerEventHandler((_, _) => DispatcherQueue.TryEnqueue(RefreshZoomIdle)), true);
+        ZoomBar.LostFocus += (_, _) => DispatcherQueue.TryEnqueue(RefreshZoomIdle);
         TopBar.GotFocus += (_, _) => { if (_fullscreen) ShowTopBar(); };
         TopBar.LostFocus += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
@@ -154,12 +165,17 @@ public sealed partial class PreviewOverlay : Grid
 
         // 下拉展开期间不收起缩放条（指针会移到弹出层里）
         ZoomPercentBox.DropDownOpened += (_, _) => ShowZoomBar();
-        ZoomPercentBox.DropDownClosed += (_, _) => TryHideZoomBar();
+        ZoomPercentBox.DropDownClosed += (_, _) => RefreshZoomIdle();
     }
 
-    private bool _keyboardChrome, _zoomBarHovered, _topBarHovered;
+    private bool _keyboardChrome, _topBarHovered;
     private bool _syncingZoom;
     private Storyboard? _zoomBarAnimation;
+    // 底部缩放条的空闲计时隐藏（照 VideoBarVisibility 的全屏/窗口统一模式）：
+    // 鼠标停在缩放条区域内保持可见，离开后 2 秒隐藏。不依赖 PointerExited，
+    // 因为全屏布局跳变或边缘感应带遮挡时它可能不触发。
+    private readonly DispatcherTimer _zoomIdleTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private bool _zoomPointerInside;
     private bool _syncingSeek;
     private bool _seeking;
     private bool _syncingVolume;
@@ -174,14 +190,15 @@ public sealed partial class PreviewOverlay : Grid
 
     private void ZoomBarHost_PointerEntered(object sender, PointerRoutedEventArgs e)
     {
-        _zoomBarHovered = true;
+        _zoomPointerInside = true;
         ShowZoomBar();
     }
 
     private void ZoomBarHost_PointerExited(object sender, PointerRoutedEventArgs e)
     {
-        _zoomBarHovered = false;
-        TryHideZoomBar();
+        _zoomPointerInside = false;
+        // 移出后不立即隐藏，交给空闲计时器（2 秒），与非全屏/全屏一致。
+        RefreshZoomIdle();
     }
 
     private bool HasFocusWithin(DependencyObject element)
@@ -196,7 +213,9 @@ public sealed partial class PreviewOverlay : Grid
     /// <summary>浮出底部缩放条：鼠标悬停或键盘 Tab 进入时显示，持有焦点时不隐藏。</summary>
     private void ShowZoomBar()
     {
+        _zoomIdleTimer.Stop();
         _zoomBarAnimation?.Stop();
+        ZoomBarHost.IsHitTestVisible = true;
         ZoomBar.Visibility = Visibility.Visible;
         var fade = new DoubleAnimation { To = 1, Duration = TimeSpan.FromMilliseconds(120) };
         Storyboard.SetTarget(fade, ZoomBar);
@@ -205,14 +224,11 @@ public sealed partial class PreviewOverlay : Grid
         sb.Children.Add(fade);
         _zoomBarAnimation = sb;
         sb.Begin();
+        RefreshZoomIdle();
     }
 
-    private void TryHideZoomBar()
-    {
-        if (_zoomBarHovered || HasFocusWithin(ZoomBar) || ZoomPercentBox.IsDropDownOpen) return;
-        if (HasPointerCapture()) return;
-        HideZoomBar();
-    }
+    private bool KeepZoomBarVisible => _zoomPointerInside || ZoomPercentBox.IsDropDownOpen || HasPointerCapture() ||
+        (_keyboardChrome && HasFocusWithin(ZoomBar));
 
     /// <summary>淡出终点留 0.01：本项目合成层在 Opacity 归零后会停绘制（见 MEMORY 的已知坑）。</summary>
     private void HideZoomBar()
@@ -226,7 +242,8 @@ public sealed partial class PreviewOverlay : Grid
         sb.Children.Add(fade);
         sb.Completed += (_, _) =>
         {
-            if (_zoomBarHovered || HasFocusWithin(ZoomBar) || ZoomPercentBox.IsDropDownOpen || HasPointerCapture()) return;
+            if (_zoomBarAnimation != sb || KeepZoomBarVisible) return;
+            ZoomBarHost.IsHitTestVisible = false;
             ZoomBar.Visibility = Visibility.Collapsed;
             ZoomBar.Opacity = 1;
         };
@@ -284,9 +301,15 @@ public sealed partial class PreviewOverlay : Grid
             ContentArea.Margin = full ? new Thickness(0) : new Thickness(16, 52, 16, 16);
             FullscreenIcon.Glyph = full ? "\uE73F" : "\uE740";
             CloseButton.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
+            UpdateFullscreenLabels(full);
             TopBar.Visibility = Visibility.Collapsed;
             TopBar.Opacity = 0;
             ApplyFullscreenLayout();
+            if (!_items[_index].IsVideo)
+            {
+                _zoomPointerInside = false;
+                ShowZoomBar();
+            }
             UpdateVideoBar();
         });
     }
@@ -339,10 +362,39 @@ public sealed partial class PreviewOverlay : Grid
 
     private void OnOverlayPointerMoved(object sender, PointerRoutedEventArgs e)
     {
+        // 图片时底部缩放条按指针是否在悬停区内刷新空闲计时（非全屏/全屏统一）。
+        if (_items.Count > 0 && !_items[_index].IsVideo)
+        {
+            var barPoint = e.GetCurrentPoint(ZoomBarHost).Position;
+            bool inside = ZoomBarHost.Visibility == Visibility.Visible &&
+                barPoint.X >= 0 && barPoint.X <= ZoomBarHost.ActualWidth &&
+                barPoint.Y >= 0 && barPoint.Y <= ZoomBarHost.ActualHeight;
+            if (inside != _zoomPointerInside)
+            {
+                _zoomPointerInside = inside;
+                if (inside) ShowZoomBar();
+                else RefreshZoomIdle();
+            }
+        }
         if (!_fullscreen) return;
         var position = e.GetCurrentPoint(this).Position;
         _pointerX = position.X;
         ShowEdgeArrows(position.X);
+    }
+
+    /// <summary>
+    /// 底部缩放条空闲显隐：唯一判据是指针是否在 ZoomBarHost 容器范围内。
+    /// 移出即开始 2 秒计时（区外继续移动不重置），到期隐藏；移入则显示并停计时。
+    /// </summary>
+    private void RefreshZoomIdle()
+    {
+        if (!IsOpen || ZoomBarHost.Visibility != Visibility.Visible || ZoomBar.Visibility != Visibility.Visible) { _zoomIdleTimer.Stop(); return; }
+        if (KeepZoomBarVisible)
+        {
+            _zoomIdleTimer.Stop();
+            return;
+        }
+        if (!_zoomIdleTimer.IsEnabled) _zoomIdleTimer.Start();
     }
 
     private void LeftEdgeHost_PointerEntered(object sender, PointerRoutedEventArgs e)
@@ -456,7 +508,14 @@ public sealed partial class PreviewOverlay : Grid
         return Microsoft.UI.Windowing.AppWindow.GetFromWindowId(id);
     }
 
-    /// <summary>退出全屏并恢复标题栏（打开/关闭查看器时都要回到普通窗口）。</summary>
+    private void UpdateFullscreenLabels(bool full)
+    {
+        string label = full ? "退出全屏" : "全屏";
+        ToolTipService.SetToolTip(FullscreenButton, label + (full ? "（F / Esc）" : "（F）"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(FullscreenButton, label);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(VideoFullscreenButton, label);
+    }
+
     private void RestoreChrome()
     {
         if (IsFullscreen) MainWindow.Instance?.SetViewerFullscreen(false, () => _fullscreen = false);
@@ -465,6 +524,7 @@ public sealed partial class PreviewOverlay : Grid
         ContentArea.Margin = new Thickness(16, 52, 16, 16);
         FullscreenIcon.Glyph = "\uE740";
         _fullscreen = false;
+        UpdateFullscreenLabels(false);
         _infoInFullscreen = false;
         TopBar.Visibility = Visibility.Collapsed;
         TopBar.Opacity = 0;
@@ -481,7 +541,8 @@ public sealed partial class PreviewOverlay : Grid
     public void Open(GalleryPage.PreviewRequest request)
     {
         _animation?.Stop();
-        _keyboardChrome = _zoomBarHovered = _topBarHovered = false;
+        _keyboardChrome = _topBarHovered = false;
+        _zoomPointerInside = false;
         RefreshTagDisplay();
         RestoreChrome();
         Viewer.IsAnimating = true;
@@ -499,6 +560,7 @@ public sealed partial class PreviewOverlay : Grid
         UpdateLayout();
 
         ShowCurrent(request.Thumbnail);
+        if (!_items[_index].IsVideo) ShowZoomBar();
         Focus(FocusState.Programmatic);
         if (_items[_index].IsVideo)
             DispatcherQueue.TryEnqueue(() => { if (IsOpen) VideoPlayer.Focus(FocusState.Programmatic); });
@@ -609,6 +671,9 @@ public sealed partial class PreviewOverlay : Grid
 
         if (video)
         {
+            _zoomIdleTimer.Stop();
+            _zoomPointerInside = false;
+            ZoomBarHost.IsHitTestVisible = false;
             ZoomBar.Visibility = Visibility.Collapsed;
             if (restart)
             {
@@ -635,6 +700,8 @@ public sealed partial class PreviewOverlay : Grid
             PrevButton.Visibility = _index > 0 ? Visibility.Visible : Visibility.Collapsed;
             NextButton.Visibility = _index < _items.Count - 1 ? Visibility.Visible : Visibility.Collapsed;
         }
+        // 切图后底部条按当前指针位置重新进入空闲计时（图片才显示缩放条）。
+        if (!video) RefreshZoomIdle();
     }
 
     /// <summary>视频条只在当前项是视频时显示；下一个视频按当前预览列表向后找，找不到就置灰。</summary>
@@ -880,7 +947,7 @@ public sealed partial class PreviewOverlay : Grid
         if (control && key is VirtualKey.B or VirtualKey.L)
         {
             if (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)
-                || Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) return false;
+                || Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down) != (key == VirtualKey.L)) return false;
             var focus = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
             bool insideViewer = false;
             for (var node = focus; node is not null; node = VisualTreeHelper.GetParent(node))
@@ -992,6 +1059,7 @@ public sealed partial class PreviewOverlay : Grid
     /// <summary>收起遮罩并清掉这次预览的状态；是否把焦点还给图库由调用方决定。</summary>
     private void ResetAfterClose(bool restoreFocus)
     {
+        _zoomIdleTimer.Stop();
         Visibility = Visibility.Collapsed;
         RestoreChrome();
         Viewer.Clear();

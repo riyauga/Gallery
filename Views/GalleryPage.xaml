@@ -455,6 +455,11 @@
                     Style="{StaticResource BodyTextBlockStyle}"
                     TextAlignment="Center"
                     TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
+                    <Button x:Name="EmptyAdd" Content="添加文件夹" Click="EmptyAdd_Click"/>
+                    <Button x:Name="EmptySearch" Content="清除搜索" Click="EmptySearch_Click"/>
+                    <Button x:Name="EmptyFilter" Content="清除筛选" Click="EmptyFilter_Click"/>
+                </StackPanel>
             </StackPanel>
         </Grid>
     </Grid>

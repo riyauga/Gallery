@@ -19,15 +19,9 @@ public static class IngestReconciler
 
             var name = row.InboxName.Length > 0 ? row.InboxName : Path.GetFileName(source);
             var match = row.Md5.Length == 0 ? null : FindMatch(store, name, row.Md5, token);
-            var changed = match is not null
-                ? store.TrySetIngestState(row.Id, "pending", "done", match.AbsPath)
-                : store.TrySetIngestState(row.Id, "pending", "missing",
-                    row.Md5.Length == 0
-                        ? "源文件不可用；记录缺少 MD5，无法安全对账"
-                        : "源文件不可用；未找到同内容图库文件");
-            if (!changed) continue;
-            if (match is not null) completed++;
-            else missing++;
+            if (match is not null && store.TrySetIngestState(row.Id, "pending", "done", match.AbsPath))
+                completed++;
+            else if (match is null) missing++;
         }
         return new Result(completed, missing);
     }

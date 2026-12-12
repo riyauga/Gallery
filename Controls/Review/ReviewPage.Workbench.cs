@@ -1386,7 +1386,7 @@ public sealed partial class ReviewPage
     {
         _paintHint.Visibility = _batchMode && _paintTag is not null && _paintTag.Category != ClearCategory
             ? Visibility.Visible : Visibility.Collapsed;
-        if (!_batchMode) { _carousel.SetTagTool(ReviewCarousel.TagToolState.None); return; }
+        if (!_batchMode || _state != "pending") { _carousel.SetTagTool(ReviewCarousel.TagToolState.None); return; }
         if (_paletteLabelsNeedRebuild && !_paintGesture && !_paletteDragging && !_dragFinishing && !_busy)
             RebuildPalette();
         _undoPaint.IsEnabled = !_busy && !_paintGesture && _paintUndo.Count > 0;
@@ -1523,6 +1523,7 @@ public sealed partial class ReviewPage
         _carousel.TagStrokeRequested += (ids, intent, phase) =>
         {
             if (!_batchMode || _busy || !_active || AppService.IsShuttingDown) return;
+            if (_state != "pending") return;
             _paintGesture = phase == "start";
             if (intent == ReviewCarousel.TagStrokeIntent.UndoClear)
             {
@@ -1603,7 +1604,7 @@ public sealed partial class ReviewPage
                 using var tx = store.Transaction();
                 foreach (var id in targets)
                 {
-                    if (store.IngestRow(id) is not { State: "pending" } row) continue;
+                    if (store.IngestRow(id) is not { State: "pending" } row || !File.Exists(IngestReview.LocalPath(row))) continue;
                     var before = IngestReview.Tags(row.Payload, row.Rating);
                     var keys = clearsAll ? before.Keys.ToArray() : [scope!];
                     var affected = keys.ToDictionary(key => key, key => before[key].ToList());
@@ -1701,6 +1702,7 @@ public sealed partial class ReviewPage
 
     private void StartUndoRedo(bool redo)
     {
+        if (_state != "pending") return;
         if (_busy || _paintGesture || !_batchMode || !_active || AppService.IsShuttingDown) return;
         var stack = redo ? _paintRedo : _paintUndo;
         if (stack.Count == 0) return;
@@ -1729,7 +1731,7 @@ public sealed partial class ReviewPage
                 }
                 foreach (var id in targets)
                 {
-                    if (store.IngestRow(id) is not { State: "pending" } row) continue;
+                    if (store.IngestRow(id) is not { State: "pending" } row || !File.Exists(IngestReview.LocalPath(row))) continue;
                     var tags = IngestReview.Tags(row.Payload, row.Rating);
                     var before = tags[tag.Category].ToArray();
                     var after = before.ToList();

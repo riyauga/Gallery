@@ -322,7 +322,7 @@ public class PhotoTile : Grid
         if (_selectionBorder is not null) Children.Add(_selectionBorder);
         if (!compact) _keyboardFocusBorder = new Border
         {
-            BorderThickness = new Thickness(4),
+            BorderThickness = new Thickness(2),
             CornerRadius = new CornerRadius(CornerRadiusValue + KeyboardFocusOutset),
             Margin = new Thickness(-KeyboardFocusOutset),
             IsHitTestVisible = false,
@@ -393,8 +393,8 @@ public class PhotoTile : Grid
         _pressedBrush = new SolidColorBrush(dark ? Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x33, 0x00, 0x00, 0x00));
         _hover.Fill = _hoverBrush;
         if (_keyboardFocusBorder is not null)
-            _keyboardFocusBorder.BorderBrush = Brush("AccentTextFillColorPrimaryBrush",
-                dark ? Color.FromArgb(255, 153, 217, 255) : Color.FromArgb(255, 0, 95, 184));
+            _keyboardFocusBorder.BorderBrush = Brush("TextFillColorPrimaryBrush",
+                dark ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black);
     }
 
     private void OnSizeChanged(object sender, SizeChangedEventArgs e)

@@ -41,7 +41,7 @@ public static class HistoryCleanupDialog
         var body = new StackPanel { Spacing = 12, Width = 440 };
         body.Children.Add(new TextBlock
         {
-            Text = "删除已归档、已忽略记录中早于保留天数的部分；待归档和文件丢失记录不受影响。",
+            Text = "删除已归档、已忽略记录中早于保留天数的部分；待审核记录不受影响。",
             TextWrapping = TextWrapping.Wrap,
         });
         body.Children.Add(keep);

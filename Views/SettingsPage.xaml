@@ -191,11 +191,15 @@
                     <TextBlock Margin="1,24,0,6" AutomationProperties.HeadingLevel="Level2" Style="{StaticResource BodyStrongTextBlockStyle}" Text="系统集成" />
 
                     <ctc:SettingsCard
-                        Header="关闭时最小化到托盘">
+                        Header="关闭主窗口时">
                         <ctc:SettingsCard.HeaderIcon>
                             <FontIcon FontSize="16" Glyph="&#xE8A7;" />
                         </ctc:SettingsCard.HeaderIcon>
-                        <ToggleSwitch x:Name="TrayToggle" Toggled="TrayToggle_Toggled" />
+                        <ComboBox x:Name="CloseMode" SelectionChanged="CloseMode_Changed">
+                            <ComboBoxItem Content="每次询问"/>
+                            <ComboBoxItem Content="保留在托盘"/>
+                            <ComboBoxItem Content="直接退出"/>
+                        </ComboBox>
                     </ctc:SettingsCard>
 
                     <ctc:SettingsCard Header="开机自启">
@@ -355,7 +359,7 @@
                     </ctc:SettingsCard>
 
                     <ctc:SettingsCard
-                        Description="设置文件审阅历史记录的保留时间范围"
+                        Description="设置文件审核历史记录的保留时间范围"
                         Header="历史保留">
                         <ctc:SettingsCard.HeaderIcon>
                             <FontIcon FontSize="16" Glyph="&#xE81C;" />
@@ -777,7 +781,7 @@
 
                     <ctc:SettingsCard
                         Description="还没整理的图片"
-                        Header="待处理记录">
+                        Header="待审核记录">
                         <ctc:SettingsCard.HeaderIcon>
                             <FontIcon FontSize="16" Glyph="&#xE8B5;" />
                         </ctc:SettingsCard.HeaderIcon>

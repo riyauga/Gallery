@@ -40,6 +40,32 @@ try {
     Run-Dotnet @('publish', 'Updater/Gallery.Updater.csproj', '-c', 'Release', '-o', $helper, ('-p:Version=' + $version),
         '-p:TreatWarningsAsErrors=true', ('-p:OutputPath=' + (Join-Path $work 'helper-build')))
     Copy-Item -LiteralPath (Join-Path $helper 'Gallery.Updater.exe') -Destination $publish
+
+    # 稀疏包：给 Gallery.exe 授予包身份，锁屏设置 API 需要。签名私钥不进发布包。
+    # SDK 路径可用环境变量 GALLERY_SDK_BIN 指定；发布必须包含锁屏功能。
+    $sparseRuntime = Join-Path $publish 'sparse-runtime'
+    $sdkBin = $env:GALLERY_SDK_BIN
+    $sparseSrc = Join-Path $repo 'tools\sparse'
+    if (-not $sdkBin) {
+        $candidate = Join-Path $env:LOCALAPPDATA '..\..\..\Tools\WinSDK\bin\10.0.26100.0\x64'
+        foreach ($p in @($candidate, 'D:\Tools\WinSDK\bin\10.0.26100.0\x64')) {
+            if (Test-Path (Join-Path $p 'makeappx.exe')) { $sdkBin = $p; break }
+        }
+    }
+    if ($sdkBin -and (Test-Path (Join-Path $sdkBin 'makeappx.exe'))) {
+        New-Item -ItemType Directory -Path $sparseRuntime -Force | Out-Null
+        & (Get-Command pwsh.exe).Source -NoProfile -File (Join-Path $sparseSrc 'build-sparse.ps1') -SdkBin $sdkBin -OutDir $sparseRuntime
+        if ($LASTEXITCODE -ne 0) { throw 'Sparse package signing failed.' }
+        $cerHash = (Get-FileHash (Join-Path $sparseSrc 'gallery.cer') -Algorithm SHA256).Hash
+        if (-not (Select-String -LiteralPath (Join-Path $sparseSrc 'install-sparse.ps1') -SimpleMatch $cerHash -Quiet)) { throw 'Sparse certificate pin mismatch.' }
+        Copy-Item -LiteralPath (Join-Path $sparseSrc 'gallery.cer') -Destination $sparseRuntime -Force
+        Copy-Item -LiteralPath (Join-Path $sparseSrc 'install-sparse.ps1') -Destination $sparseRuntime -Force
+        Copy-Item -LiteralPath (Join-Path $sparseSrc 'uninstall-sparse.ps1') -Destination $sparseRuntime -Force
+        Copy-Item -LiteralPath (Join-Path $sparseSrc 'enable-lock-screen.cmd') -Destination $publish -Force
+        Write-Output 'Sparse identity package added.'
+    } else {
+        throw 'Windows SDK required for Gallery sparse identity.'
+    }
     Set-Content -LiteralPath (Join-Path $publish 'distribution-kind.txt') -Value 'portable' -Encoding ascii -NoNewline
     # Native dependencies may publish their own symbols even when managed DebugType is None.
     Get-ChildItem -LiteralPath $publish -Recurse -File -Filter '*.pdb' | ForEach-Object {
@@ -47,7 +73,7 @@ try {
     }
     $files = @(Get-ChildItem -LiteralPath $publish -Recurse -File | ForEach-Object { [IO.Path]::GetRelativePath($publish, $_.FullName) })
     foreach ($file in $files) {
-        if ($file -match '(?i)(^|[\\/])(tests?|tools|archive|models|packs|\.staging)([\\/]|$)|(^|[\\/])DirectML\.Debug\.dll$|\.(pdb|lic|log|db)$|(^|[\\/])(settings|folder_map|personal_rules)\.json$') {
+        if ($file -match '(?i)(^|[\\/])(tests?|tools|archive|models|packs|\.staging)([\\/]|$)|(^|[\\/])DirectML\.Debug\.dll$|\.(pdb|lic|log|db|pfx|p12)$|(^|[\\/])(settings|folder_map|personal_rules)\.json$') {
             throw ('Forbidden release file: ' + $file)
         }
     }

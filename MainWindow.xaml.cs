@@ -1,4 +1,4 @@
-﻿using Microsoft.UI;
+using Microsoft.UI;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -280,6 +280,19 @@ public sealed partial class MainWindow : Window
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetCursorPos(out CursorPoint point);
 
+    [DllImport("user32.dll")]
+    private static extern bool ScreenToClient(IntPtr hwnd, ref CursorPoint point);
+
+    internal bool IsCursorOver(FrameworkElement element)
+    {
+        if (element.XamlRoot is not { } root || !GetCursorPos(out var point) ||
+            !ScreenToClient(AppService.MainWindowHandle, ref point)) return false;
+        var scale = root.RasterizationScale;
+        var local = root.Content.TransformToVisual(element).TransformPoint(
+            new Windows.Foundation.Point(point.X / scale, point.Y / scale));
+        return local.X >= 0 && local.X < element.ActualWidth && local.Y >= 0 && local.Y < element.ActualHeight;
+    }
+
     /// <summary>托盘唤回后按真实鼠标位置刷新系统按钮状态，不移动鼠标。</summary>
     private void RefreshCaptionAfterTrayHide(IntPtr hwnd)
     {
@@ -371,6 +384,7 @@ public sealed partial class MainWindow : Window
             await _page.DrainFileOperationsAsync();
             await AppService.ShutdownAsync();
             if (update is not null) File.WriteAllText(Path.Combine(update.Directory, "install"), "1");
+            _reviewPage?.CloseBrowser();
             _tray?.Dispose();
             _tray = null;
             Close();
@@ -709,12 +723,45 @@ public sealed partial class MainWindow : Window
                 };
             }
 
-            // 关窗行为对齐 galleryold：minimize_to_tray 时收进托盘而不是退出
-            appWindow.Closing += (sender, e) =>
+            // 只有主窗口主动关闭时询问，明确退出及更新由 QuitAsync 处理。
+            appWindow.Closing += async (sender, e) =>
             {
                 if (_quitting) return;
                 e.Cancel = true;
-                if (AppService.Settings.Settings.minimize_to_tray && _tray is { IsCreated: true })
+                var settings = AppService.Settings.Settings;
+                bool tray = settings.minimize_to_tray;
+                if (settings.ask_on_close)
+                {
+                    if (DialogService.IsShowing) return;
+                    var remember = new Microsoft.UI.Xaml.Controls.Primitives.ToggleButton
+                    {
+                        Content = new FontIcon { Glyph = "", FontSize = 12 }, Width = 22, Height = 22,
+                        MinWidth = 0, MinHeight = 0, Padding = new Thickness(0), CornerRadius = new CornerRadius(11)
+                    };
+                    const string label = "以后都按此方式处理";
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remember, label);
+                    remember.Checked += (_, _) => ((FontIcon)remember.Content).Glyph = "\uE73E";
+                    remember.Unchecked += (_, _) => ((FontIcon)remember.Content).Glyph = "";
+                    var text = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
+                    text.Tapped += (_, _) => remember.IsChecked = remember.IsChecked != true;
+                    var dialog = new ContentDialog
+                    {
+                        XamlRoot = RootGrid.XamlRoot, Title = "关闭 Gallery",
+                        Content = new StackPanel { Spacing = 12, Children =
+                        {
+                            new TextBlock { Text = "是否保留 Gallery 在系统托盘中运行？" },
+                            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { remember, text } }
+                        }},
+                        PrimaryButtonText = "保留在托盘", IsPrimaryButtonEnabled = _tray is { IsCreated: true },
+                        SecondaryButtonText = "直接退出", CloseButtonText = "取消",
+                        DefaultButton = ContentDialogButton.Primary
+                    };
+                    var result = await DialogService.ShowAsync(dialog);
+                    if (result == ContentDialogResult.None || _quitting) return;
+                    tray = result == ContentDialogResult.Primary;
+                    if (remember.IsChecked == true) _settingsPage.RememberCloseMode(tray);
+                }
+                if (tray && _tray is { IsCreated: true })
                 {
                     AppService.DebugLog($"caption hiding custom={ExtendsContentIntoTitleBar} inputMask=0x{_captionInputTraceMask:X}");
                     appWindow.Hide();
@@ -1372,6 +1419,15 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void SettingsButton_Click(object sender, RoutedEventArgs e) => OpenSettingsHome();
 
+    internal void ShowRestoreResult(int count, int skipped) =>
+        ShowToast($"已恢复 {count} 项，跳过 {skipped} 项", skipped > 0 ? ToastKind.Pending : ToastKind.Success);
+
+    internal void PromptForModel() => Toasts.ShowModelSettings(() =>
+    {
+        ApplyLocation(new NavigationLocation("set:Recognition"));
+        RecordLocation("set:Recognition");
+    });
+
     private void OpenSettingsHome()
     {
         _settingsPage.ShowSection("Home");
@@ -1386,6 +1442,10 @@ public sealed partial class MainWindow : Window
         if (!ContentHost.Children.Contains(page)) ContentHost.Children.Add(page);
         foreach (var child in ContentHost.Children)
             child.Visibility = ReferenceEquals(child, page) ? Visibility.Visible : Visibility.Collapsed;
+        // 设置页首次挂载时先完成一次布局再显示：SettingsCard 的 ControlSizeTrigger 在
+        // ActualWidth=0 时命中窄态（两行+间距），首帧可见后才测到真实宽度回弹成单行，
+        // 表现为每栏高度缩短。可见前强制测量可消除这次跳动。
+        if (ReferenceEquals(page, _settingsPage)) page.UpdateLayout();
         _reviewPage?.SetActive(ReferenceEquals(page, _reviewPage));
         // 归档审阅页自己铺一层不透明炭灰，比内容岛底色深，而内容区左边还留着 16 DIP 给拖拽把手，
         // 那段露出的是岛底色，看上去就是页面左缘一条灰缝。切到该页时把这段留白刷成同一底色，
@@ -1429,6 +1489,8 @@ public sealed partial class MainWindow : Window
     private string _gallerySearchText = "";
     private string _favoritesSearchText = "";
     private bool _changingTitleSearch;
+
+    internal void ClearGalleryQuery() => SearchBox.Text = "";
 
     private void SetTitleSearchScope(string? scope)
     {

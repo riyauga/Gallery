@@ -276,6 +276,16 @@ public sealed class FilterPanel
     /// 外部把一个标签并进筛选条件（详情面板右键「按此标签进行筛选」），
     /// 和点候选行同一条路径：已选就跳过，未选就加、记一次使用、立刻生效。
     /// </summary>
+    public void ClearConditions()
+    {
+        _include.Clear();
+        _allMedia.IsChecked = true;
+        _untagged.IsChecked = false;
+        RebuildChips();
+        _ = RefreshResultsAsync();
+        Raise();
+    }
+
     public void IncludeTag(int id, string name)
     {
         if (_include.Any(x => x.Id == id)) return;

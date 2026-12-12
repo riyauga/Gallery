@@ -70,7 +70,7 @@ public sealed class VideoPlaybackBar : Grid
         castItem.Click += (_, _) => cast();
         menu.Items.Add(castItem);
         settings.Flyout = menu;
-        var fullscreenButton = BarButton("\uE740", "全屏（F / 双击画面）");
+        var fullscreenButton = _fullscreenButton = BarButton("\uE740", "全屏（F / 双击画面）");
         fullscreenButton.Click += (_, _) => fullscreen();
 
         var volumeButton = _volumeButton = BarButton("\uE767", "音量");
@@ -161,6 +161,15 @@ public sealed class VideoPlaybackBar : Grid
         ApplyTheme(ActualTheme);
         ActualThemeChanged += (_, _) => ApplyTheme(ActualTheme);
         Refresh();
+    }
+
+    private readonly Button _fullscreenButton;
+    public void SetFullscreen(bool full)
+    {
+        ((FontIcon)_fullscreenButton.Content).Glyph = full ? "\uE73F" : "\uE740";
+        string label = full ? "退出全屏" : "全屏";
+        ToolTipService.SetToolTip(_fullscreenButton, label + (full ? "（F / Esc）" : "（F / 双击画面）"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_fullscreenButton, label);
     }
 
     private static Button BarButton(string glyph, string label)

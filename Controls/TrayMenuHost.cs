@@ -24,7 +24,7 @@ public sealed class TrayMenuHost : Window
         // 菜单允许越过 1px 宿主边界，由 WinUI 在屏幕可用区域内放置。
         _menu = new MenuFlyout { ShouldConstrainToRootBounds = false };
         Add("打开图库", open);
-        Add(pending > 0 ? $"待处理 {pending} 条" : "待处理", review);
+        Add(pending > 0 ? $"待审核 {pending} 条" : "待审核", review);
         _menu.Items.Add(new MenuFlyoutSeparator());
         Add("退出 Gallery", quit);
         _menu.Opened += (_, _) => Services.AppService.DebugLog("tray menu opened");

@@ -1802,7 +1802,7 @@ public sealed partial class StoreService : IDisposable
         lock (SyncRoot)
         {
             using var command = _conn.CreateCommand();
-            command.CommandText = "SELECT id FROM ingest_queue WHERE inbox_path=$p COLLATE NOCASE AND state IN ('pending','missing') ORDER BY id DESC LIMIT 1";
+            command.CommandText = "SELECT id FROM ingest_queue WHERE inbox_path=$p COLLATE NOCASE AND state='pending' ORDER BY id DESC LIMIT 1";
             command.Parameters.AddWithValue("$p", path);
             return command.ExecuteScalar() is long id ? checked((int)id) : null;
         }
@@ -1828,6 +1828,7 @@ public sealed partial class StoreService : IDisposable
     {
         /// <summary>历史记录解析出的当前文件位置；null = 尚未解析（待归档/丢失不解析）。</summary>
         public string? ResolvedPath { get; init; }
+        public bool SourceMissing { get; init; }
     }
 
     private const string IngestColumns =

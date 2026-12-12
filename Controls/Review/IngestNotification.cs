@@ -55,7 +55,7 @@ public sealed class IngestNotificationCard : Grid
 
     public void Update(int count, string name, string detail)
     {
-        _heading.Text = count > 1 ? $"新增 {count} 张图片待归档" : "新图片待归档";
+        _heading.Text = count > 1 ? $"新增 {count} 张图片待审核" : "新图片待审核";
         _name.Text = count > 1 ? "最近：" + name : name;
         _detail.Text = detail;
         _remaining = 10_000;

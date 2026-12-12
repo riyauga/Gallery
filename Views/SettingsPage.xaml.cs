@@ -159,7 +159,7 @@ public sealed partial class SettingsPage : UserControl
         RecognitionSettingsEntry.Description = NsfwCancelButton.Visibility == Visibility.Visible
             ? NsfwScanText.Text
             : $"{(string.IsNullOrWhiteSpace(AppService.Settings.Settings.nsfw_model_dir) ? "模型未配置" : "模型已配置")} · 导入自动识别{(AutoModelTagsToggle.IsOn ? "已开启" : "已关闭")}";
-        BridgeSettingsEntry.Description = $"{BridgeStatusText.Text} · 待处理 {PendingText.Text}";
+        BridgeSettingsEntry.Description = $"{BridgeStatusText.Text} · 待审核 {PendingText.Text}";
         StorageSettingsEntry.Description = $"缓存：{ThumbCacheText.Text} · 最近错误 {SyncErrorText.Text}";
         var packs = PackFolders.ArchivePacks();
         CatalogSettingsEntry.Description = packs.Count == 0
@@ -417,7 +417,7 @@ public sealed partial class SettingsPage : UserControl
         NsfwStrengthValue.Text = settings.nsfw_blur_strength.ToString();
         NsfwStrengthCard.Visibility = mode == "blur" ? Visibility.Visible : Visibility.Collapsed;
 
-        TrayToggle.IsOn = settings.minimize_to_tray;
+        CloseMode.SelectedIndex = settings.ask_on_close ? 0 : settings.minimize_to_tray ? 1 : 2;
         AutoStartToggle.IsOn = Services.AutoStart.IsEnabled();
         NotifyNewImagesToggle.IsOn = settings.notify_new_images;
         AuthorCommentaryToggle.IsOn = settings.show_author_commentary;
@@ -997,12 +997,16 @@ public sealed partial class SettingsPage : UserControl
     private bool _nsfwScanning;
     private bool _sysSyncing;
 
-    private void TrayToggle_Toggled(object sender, RoutedEventArgs e)
+    private void CloseMode_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (_sysSyncing) return;
-        Services.AppService.Settings.Settings.minimize_to_tray = TrayToggle.IsOn;
+        if (_sysSyncing || CloseMode.SelectedIndex < 0) return;
+        var settings = Services.AppService.Settings.Settings;
+        settings.ask_on_close = CloseMode.SelectedIndex == 0;
+        if (!settings.ask_on_close) settings.minimize_to_tray = CloseMode.SelectedIndex == 1;
         Services.AppService.Settings.Save();
     }
+
+    public void RememberCloseMode(bool tray) => CloseMode.SelectedIndex = tray ? 1 : 2;
 
     private void NotifyNewImagesToggle_Toggled(object sender, RoutedEventArgs e)
     {

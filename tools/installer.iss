@@ -132,12 +132,23 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\Gallery.exe"; Check: not Wiz
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\Gallery.exe"; Tasks: desktopicon
 
 [Run]
+; 授予包身份：锁屏设置 API 需要。注册失败不影响主程序运行（脚本内部容错）。
+Filename: "{syswow64}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\sparse-runtime\install-sparse.ps1"" -Msix ""{app}\sparse-runtime\Gallery-sparse.msix"" -Cer ""{app}\sparse-runtime\gallery.cer"" -ExternalDir ""{app}"""; Flags: runhidden; Check: SparseRuntimePresent
 Filename: "{app}\Gallery.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{syswow64}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\sparse-runtime\uninstall-sparse.ps1"""; Flags: runhidden; Check: SparseRuntimePresent
 
 [Code]
 function UseDefaultLaunchPath: Boolean;
 begin
   Result := not RegValueExists(HKCU, 'Software\Classes\gallery-open', 'CustomPath');
+end;
+
+function SparseRuntimePresent: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\sparse-runtime\install-sparse.ps1')) and
+            FileExists(ExpandConstant('{app}\sparse-runtime\Gallery-sparse.msix'));
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

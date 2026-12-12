@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 
 namespace Gallery.Services;
 
-/// <summary>待归档记录的路径与六类可手工编辑标签；顺序与 <see cref="Taxonomy.Categories"/> 一致。</summary>
+/// <summary>待审核记录的路径与六类可手工编辑标签；顺序与 <see cref="Taxonomy.Categories"/> 一致。</summary>
 public static class IngestReview
 {
     public static readonly string[] Categories = ["work", "character", "artist", "kind", "rating", "custom"];
@@ -196,7 +196,7 @@ public static class IngestReview
         string rating, PixaiScore score)
     {
         var root = JsonNode.Parse(payload) as JsonObject
-            ?? throw new JsonException("待归档记录不是 JSON 对象");
+            ?? throw new JsonException("待审核记录不是 JSON 对象");
         var reviewed = new JsonObject();
         foreach (var category in Categories)
             reviewed[category] = new JsonArray(tags[category].Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
@@ -272,7 +272,7 @@ public static class IngestReview
         bool applyRatingTag, string modelName, string modelHash, double characterScore, PixaiScore? pixai = null)
     {
         var root = JsonNode.Parse(payload) as JsonObject
-            ?? throw new JsonException("待归档记录不是 JSON 对象");
+            ?? throw new JsonException("待审核记录不是 JSON 对象");
         var tags = Tags(payload, RatingOf(payload));
 
         var addedCharacter = false;
@@ -460,7 +460,7 @@ public static class IngestReview
     public static string UpdatePayload(string payload, Dictionary<string, List<string>> tags, string rating)
     {
         var root = JsonNode.Parse(payload) as JsonObject
-            ?? throw new JsonException("待归档记录不是 JSON 对象");
+            ?? throw new JsonException("待审核记录不是 JSON 对象");
         var reviewed = new JsonObject();
         foreach (var category in Categories)
             reviewed[category] = new JsonArray(tags[category].Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());

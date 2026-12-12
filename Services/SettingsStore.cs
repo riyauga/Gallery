@@ -6,7 +6,7 @@ namespace Gallery.Services;
 /// <summary>
 /// 用户设置，读写 <c>%APPDATA%\Gallery\settings.json</c>。
 /// 键集与 galleryold <c>app/config.py:Settings</c> 一致（galleryold 可直接读回）。
-/// 新增约定：关窗行为沿用键 <c>minimize_to_tray</c>（true=收托盘，默认）。
+/// 新增约定：关窗默认询问，记住选择后由 <c>minimize_to_tray</c> 决定是否收托盘。
 /// </summary>
 /// <remarks>
 /// galleryold 兼容键（当前版本不读写，保留只为旧配置原样回读）：
@@ -79,6 +79,7 @@ public sealed class AppSettings
     public int nsfw_blur_strength { get; set; } = 100;
     public bool readonly_index { get; set; } = true;
     public bool sidecar_enabled { get; set; } = true;
+    public bool ask_on_close { get; set; } = true;
     public bool minimize_to_tray { get; set; } = true;
     public string theme { get; set; } = "system";
     public string settings_section { get; set; } = "general";

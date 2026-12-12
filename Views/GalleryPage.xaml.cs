@@ -838,14 +838,7 @@ public sealed partial class GalleryPage : UserControl
     }
 
     /// <summary>空态：无根目录 → 引导添加文件夹（批次 0 语义：图库默认空）。</summary>
-    public void RefreshEmptyState()
-    {
-        bool noRoots = !AppService.DbReady || AppService.RootCount == 0;
-        EmptyTitle.Text = noRoots ? "把你的图片目录添加进图库" : EmptyTitle.Text;
-        EmptySubtitle.Text = noRoots
-            ? "点击左侧「添加文件夹」，选择一个图片目录。图库默认为空，只有被添加的目录才会显示。"
-            : EmptySubtitle.Text;
-    }
+    public void RefreshEmptyState() => UpdateEmptyState();
 
     /// <summary>扫描或监听完成后重取当前查询，保留仍在结果中的图片 ID 选区。</summary>
     public void RefreshFromStore()
@@ -860,6 +853,13 @@ public sealed partial class GalleryPage : UserControl
         SyncSelection();
     }
 
+    private async void EmptyAdd_Click(object sender, RoutedEventArgs e)
+    {
+        if (MainWindow.Instance is { } main) await main.AddLibraryForArchiveAsync();
+    }
+    private void EmptySearch_Click(object sender, RoutedEventArgs e) => MainWindow.Instance?.ClearGalleryQuery();
+    private void EmptyFilter_Click(object sender, RoutedEventArgs e) => _filterPanel.ClearConditions();
+
     private void UpdateEmptyState()
     {
         bool empty = _items.Count == 0;
@@ -868,18 +868,19 @@ public sealed partial class GalleryPage : UserControl
         bool noRoots = !AppService.DbReady || AppService.RootCount == 0;
         bool inFolder = _dirRootId is not null;
         bool recursive = AppService.Settings.Settings.recursive;
-        EmptyTitle.Text = noRoots
-            ? "把你的图片目录添加进图库"
-            : _filter == FilterKind.Videos ? "没有视频" : inFolder ? "此文件夹中没有照片" : "这里还没有照片";
-        EmptySubtitle.Text = noRoots
-            ? "点击左侧「添加文件夹」，选择一个图片目录。图库默认为空，只有被添加的目录才会显示。"
-            : _filter == FilterKind.Videos
-                ? "尝试将筛选器改为“所有媒体”。"
-                : inFolder
-                    ? recursive
-                        ? "这个文件夹里没有可显示的图片。"
-                        : "打开「筛选器」里的“显示子文件夹内容”，就能看到子文件夹里的照片。"
-                    : "把图片放进左侧已添加的文件夹，图库会自动更新。";
+        bool search = _query.Length > 0;
+        bool filters = HasActiveFilter;
+        EmptySearch.Visibility = !noRoots && search ? Visibility.Visible : Visibility.Collapsed;
+        EmptyFilter.Visibility = !noRoots && filters ? Visibility.Visible : Visibility.Collapsed;
+        EmptyAdd.Visibility = noRoots || (!search && !filters && !_favoritesMode && !inFolder) ? Visibility.Visible : Visibility.Collapsed;
+        EmptyTitle.Text = noRoots ? "添加文件夹，开始浏览图片"
+            : search && filters ? "当前搜索和筛选条件下没有结果"
+            : search ? "没有找到与当前关键词相关的图片"
+            : filters ? "没有符合当前筛选条件的图片"
+            : _favoritesMode ? "还没有收藏任何图片"
+            : inFolder ? "此文件夹中没有可显示的媒体" : "图库中还没有可显示的媒体";
+        EmptySubtitle.Text = !noRoots && !search && !filters && !_favoritesMode && inFolder && !recursive
+            ? "打开「筛选器」里的“显示子文件夹内容”，查看子文件夹中的媒体。" : "";
     }
 
     private void UpdateHeader()
@@ -1014,7 +1015,7 @@ public sealed partial class GalleryPage : UserControl
     public async Task HandleGalleryKeyAsync(KeyRoutedEventArgs e, bool contentFocus)
     {
         bool ctrl = IsCtrlDown(), shift = IsShiftDown();
-        if (ctrl && !shift && e.Key is VirtualKey.B or VirtualKey.L)
+        if (ctrl && ((!shift && e.Key == VirtualKey.B) || (shift && e.Key == VirtualKey.L)))
         {
             if (!contentFocus || _selected.Count > 1) return;
             var single = SelectedItems().FirstOrDefault() ?? _items.FirstOrDefault(item => SelectionId(item) == _keyboardFocusId);
@@ -1032,6 +1033,7 @@ public sealed partial class GalleryPage : UserControl
         if (_items.Count == 0) return;
         e.Handled = true; // 文件/剪贴板操作的首个 await 前截断路由。
         int previous = _keyboardFocusId is int focusId ? _items.FindIndex(item => SelectionId(item) == focusId) : -1;
+        if (previous < 0 && _selected.Count == 0 && e.Key is VirtualKey.Delete or VirtualKey.F2) return;
         int index = previous;
         if (index < 0)
         {
@@ -1375,6 +1377,7 @@ public sealed partial class GalleryPage : UserControl
         menu.Items.Add(Item(allFavorited ? "从收藏夹中移除" : "添加到收藏夹", allFavorited ? "\uEB52" : "\uEB51", () =>
         {
             var favorite = !allFavorited;
+            int changedCount = items.Count(x => x.Favorite != favorite);
             lock (AppService.DbLock)
                 foreach (var id in ids) AppService.Store!.SetFavorite(id, favorite);
             foreach (var target in items) target.Favorite = favorite;
@@ -1382,12 +1385,12 @@ public sealed partial class GalleryPage : UserControl
             else { UpdateHeader(); SyncFavoriteTiles(); }
             ToastKindRequested?.Invoke(items.Count == 1
                     ? (favorite ? "已添加到收藏夹" : "已从收藏夹中移除")
-                    : (favorite ? $"已添加 {items.Count} 张到收藏夹" : $"已移除 {items.Count} 张的收藏"),
+                    : (favorite ? $"已添加 {changedCount} 张到收藏夹" : $"已移除 {items.Count} 张的收藏"),
                 Gallery.Controls.ToastKind.Success, null);
         }));
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(Item("编辑标签", "\uE8EC", () => _ = EditTagsAsync(items)));
-        menu.Items.Add(Item("重新归档审核", "\uE7A7", () => _ = ReturnToReviewAsync(ids)));
+        menu.Items.Add(Item("重新审核", "\uE7A7", () => _ = ReturnToReviewAsync(ids)));
         if (!batching)
         {
             menu.Items.Add(new MenuFlyoutSeparator());
@@ -1405,7 +1408,7 @@ public sealed partial class GalleryPage : UserControl
             {
                 var setAs = new MenuFlyoutSubItem { Text = "设置为", Icon = new FontIcon { Glyph = "\uE91B" } };
                 var screen = Item("锁屏界面", "\uE72E", () => _ = SetWallpaperAsync(item, WallpaperTarget.LockScreen));
-                screen.KeyboardAcceleratorTextOverride = "Ctrl+L";
+                screen.KeyboardAcceleratorTextOverride = "Ctrl+Shift+L";
                 var desktop = Item("背景", "\uE91B", () => _ = SetWallpaperAsync(item, WallpaperTarget.Desktop));
                 desktop.KeyboardAcceleratorTextOverride = "Ctrl+B";
                 setAs.Items.Add(screen); setAs.Items.Add(desktop); menu.Items.Add(setAs);
@@ -1526,6 +1529,21 @@ public sealed partial class GalleryPage : UserControl
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = XamlRoot,
         };
+        if (ids.Length == 1 && (_items.FirstOrDefault(x => x.ImageId == ids[0]) ?? _selectedCache.GetValueOrDefault(ids[0])) is { } photo)
+        {
+            var image = new Image { Width = 88, Height = 88 };
+            confirm.Content = new StackPanel { Spacing = 8, Children =
+            {
+                image, new TextBlock { Text = photo.File, TextWrapping = TextWrapping.Wrap },
+                new TextBlock { Text = confirm.Content.ToString(), TextWrapping = TextWrapping.Wrap }
+            }};
+            if (ImageLoader.IsHidden(photo)) image.Visibility = Visibility.Collapsed;
+            else
+            {
+                try { image.Source = await ImageLoader.LoadThumbnailAsync(photo, 176, ImageLoader.BlurStrength(photo), CancellationToken.None); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or OperationCanceledException or System.Runtime.InteropServices.COMException) { image.Visibility = Visibility.Collapsed; }
+            }
+        }
         Gallery.Services.DialogService.UseDestructivePrimary(confirm);
         if (await Gallery.Services.DialogService.ShowAsync(confirm) != ContentDialogResult.Primary) return;
 
@@ -1537,8 +1555,17 @@ public sealed partial class GalleryPage : UserControl
         });
         AppService.Recount();
         Rebuild();
-        if (errors.Count > 0) SendToast($"删除失败：{errors[0]}", Gallery.Controls.ToastKind.Pending);
-        else SendToast($"已删除 {done.Count} 个项目", Gallery.Controls.ToastKind.Success);
+        ShowFileSummary("删除", ids.Length, done.Count, errors.Count, 0);
+    }
+
+    private void ShowFileSummary(string action, int total, int done, int failed, int warnings)
+    {
+        int skipped = total - done - failed;
+        string text = $"已{action} {done} 项";
+        if (failed > 0) text += $"，失败 {failed} 项";
+        if (skipped > 0) text += $"，跳过 {skipped} 项";
+        if (warnings > 0) text += $"，其中 {warnings} 项源副本未清理";
+        SendToast(text, failed + warnings > 0 ? Gallery.Controls.ToastKind.Pending : Gallery.Controls.ToastKind.Success);
     }
 
     /// <summary>重命名（F2，单图，扩展名不动；file_key 保身份）。</summary>
@@ -1616,16 +1643,21 @@ public sealed partial class GalleryPage : UserControl
             move = result == ContentDialogResult.Primary;
         }
         if (move) FileOperationStarting?.Invoke();
-        var (count, firstError) = await RunFileOperationAsync(() =>
+        int warnings = 0;
+        var (count, failures) = await RunFileOperationAsync(() =>
         {
             lock (AppService.DbLock)
             {
                 try
                 {
                     var (done, errors) = move
-                        ? FileActions.MoveImages(AppService.Store!, ids, folder.Path)
+                        ? FileActions.MoveImages(AppService.Store!, ids, folder.Path, () => warnings++)
                         : FileActions.CopyImages(AppService.Store!, ids, folder.Path);
-                    return (done.Count, errors.Count > 0 ? errors[0] : null);
+                    return (done.Count, errors.Count - warnings);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    return (0, ids.Count);
                 }
                 finally
                 {
@@ -1633,12 +1665,8 @@ public sealed partial class GalleryPage : UserControl
                 }
             }
         });
-        SendToast(
-            firstError is not null
-                ? $"{(move ? "移动" : "复制")}失败：{firstError}"
-                : $"已{(move ? "移动" : "复制")} {count} 个项目",
-            firstError is not null ? Gallery.Controls.ToastKind.Pending : Gallery.Controls.ToastKind.Success);
-        if (move) Rebuild();
+        ShowFileSummary(move ? "移动" : "复制", ids.Count, count, failures, warnings);
+        if (move && count > 0) Rebuild();
     }
 
     /// <summary>侧栏目录拖放：二次确认后批量移动到该目录；返回是否真的移动了项目。</summary>
@@ -1659,30 +1687,26 @@ public sealed partial class GalleryPage : UserControl
             return false;
 
         FileOperationStarting?.Invoke();
-        var (count, firstError) = await RunFileOperationAsync(() =>
+        int warnings = 0;
+        var (count, failures) = await RunFileOperationAsync(() =>
         {
             lock (AppService.DbLock)
             {
                 try
                 {
-                    var (done, errors) = FileActions.MoveImages(AppService.Store!, targets, directory);
-                    return (done.Count, errors.Count > 0 ? errors[0] : null);
+                    var (done, errors) = FileActions.MoveImages(AppService.Store!, targets, directory, () => warnings++);
+                    return (done.Count, errors.Count - warnings);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
                     or InvalidOperationException)
                 {
-                    return (0, ex.Message);
+                    return (0, targets.Count);
                 }
                 finally { AppService.Recount(); }
             }
         });
         if (count > 0) Rebuild();
-        if (firstError is not null)
-            SendToast($"移动失败：{firstError}", Gallery.Controls.ToastKind.Pending);
-        else if (count == 0)
-            SendToast("这些项目已经在目标文件夹中", Gallery.Controls.ToastKind.Info);
-        else
-            SendToast($"已移动 {count} 个项目", Gallery.Controls.ToastKind.Success);
+        ShowFileSummary("移动", targets.Count, count, failures, warnings);
         return count > 0;
     }
 

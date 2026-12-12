@@ -130,14 +130,16 @@
             <Border
                 x:Name="ZoomBarHost"
                 Height="96"
-                MinWidth="620"
-                HorizontalAlignment="Center"
+                MaxWidth="620"
+                IsHitTestVisible="False"
+                HorizontalAlignment="Stretch"
                 VerticalAlignment="Bottom"
                 Background="Transparent"
                 PointerEntered="ZoomBarHost_PointerEntered"
                 PointerExited="ZoomBarHost_PointerExited">
                 <!--  底部工具条（照 Photos 查看器样式）：适应窗口 / 实际大小 / 百分比下拉
                       / 缩小 · 滑块 · 放大 / 全屏  -->
+                <Viewbox StretchDirection="DownOnly" VerticalAlignment="Bottom">
                 <Border
                     x:Name="ZoomBar"
                     Margin="0,0,0,12"
@@ -246,11 +248,12 @@
                         BorderThickness="0"
                         Click="Fullscreen_Click"
                         Foreground="White"
-                        ToolTipService.ToolTip="全屏（F / 双击画面）">
+                        ToolTipService.ToolTip="全屏（F）">
                         <FontIcon x:Name="FullscreenIcon" FontSize="16" Glyph="&#xE740;" />
                     </Button>
                 </StackPanel>
                 </Border>
+                </Viewbox>
             </Border>
 
             <!--  视频播放条：左侧播放/暂停 + 下一个视频，右侧音量/设置/全屏；

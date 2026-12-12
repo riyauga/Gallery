@@ -31,9 +31,12 @@ public static class WallpaperService
                 });
             }
             if (!UserProfilePersonalizationSettings.IsSupported()) return (false, "当前系统不支持在应用中设置锁屏图片");
-            var directory = Path.Combine(AppPaths.LocalDataDir, "personalization");
-            Directory.CreateDirectory(directory);
-            var copy = Path.Combine(directory, Guid.NewGuid().ToString("N") + Path.GetExtension(path));
+            // TrySetLockScreenImageAsync 要求图片位于 ApplicationData.Current.LocalFolder（打包应用的 LocalState）。
+            // 该文件在无包身份的进程里不可用，需随应用一起授予包身份（稀疏包）。
+            var directory = Windows.Storage.ApplicationData.Current.LocalFolder.Path;
+            // 专属前缀：LocalState 根目录还有其他应用数据，清理只能针对本功能生成的文件。
+            const string prefix = "gallery-lockscreen-";
+            var copy = Path.Combine(directory, prefix + Guid.NewGuid().ToString("N") + Path.GetExtension(path));
             pending = copy;
             await Task.Run(() => File.Copy(path, copy));
             var file = await StorageFile.GetFileFromPathAsync(copy);
@@ -44,11 +47,17 @@ public static class WallpaperService
                 pending = null;
                 try
                 {
-                    foreach (var old in Directory.GetFiles(directory).Where(p => p != copy)) File.Delete(old);
+                    foreach (var old in Directory.GetFiles(directory, prefix + "*").Where(p => p != copy)) File.Delete(old);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { FaultLog.Write("personalization-cleanup", ex); }
             }
             return success ? (true, "") : (false, "系统未能设置锁屏图片，请检查系统个性化设置或设备策略");
+        }
+        catch (InvalidOperationException ex)
+        {
+            // 无包身份时 ApplicationData.Current 不可用；其余个性化失败也归此类。
+            FaultLog.Write("personalization", ex);
+            return (false, "当前安装方式不支持设置锁屏，请重新安装完整版");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or COMException or ArgumentException)
         {

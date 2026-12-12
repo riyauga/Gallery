@@ -16,7 +16,7 @@ using Windows.Foundation;
 
 namespace Gallery.Controls.Review;
 
-/// <summary>归档审阅页：圆环单图审阅与网格多选；批量标签工作台支持喷涂、回收和整笔撤销。</summary>
+/// <summary>归档审核页：圆环单图审核与网格多选；批量标签工作台支持喷涂、回收和整笔撤销。</summary>
 public sealed partial class ReviewPage : Grid
 {
     public event Action? GalleryImagesChanged;
@@ -81,6 +81,7 @@ public sealed partial class ReviewPage : Grid
     private readonly Button _archive = new() { Content = "归档此图，并查看下一张", HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly Button _ignore = new() { Content = "忽略此图", HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly ToggleButton _batchToggle = new() { Content = "批量审核", Padding = new Thickness(12, 6, 12, 6) };
+    private readonly Button _batchClassify = new() { Content = "自动分级", Visibility = Visibility.Collapsed };
     private readonly Button _selectAll = new() { Content = "全选", Visibility = Visibility.Collapsed };
     private readonly SelectionDropDown _cardSize = new() { Visibility = Visibility.Collapsed, MinWidth = 70 };
     /// <summary>单图重跑模型：四类顶替冲突、不冲突的新增；作者与自定义不动。</summary>
@@ -118,7 +119,8 @@ public sealed partial class ReviewPage : Grid
     private string _batchRatingSummary = "";
     private int _singleIndexBeforeBatch;
     private bool BatchMultiple => _batchMode && _batchSelected.Count > 1;
-    private readonly Button _restore = new() { Content = "恢复待处理", Visibility = Visibility.Collapsed };
+    private readonly Button _deleteRecord = new() { Content = "删除记录", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
+    private readonly Button _restore = new() { Content = "恢复到待审核", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
     private readonly Button _showInGallery = new() { Content = "在图库中查看", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
     private readonly Button _showInExplorer = new() { Content = "打开所在文件夹", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
     private readonly Button _cleanHistory = new() { Content = "清理历史…", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
@@ -139,7 +141,7 @@ public sealed partial class ReviewPage : Grid
     // 历史只加载最近这么多条；更早的交给「清理历史」处理，避免一次拉几万条。
     private const int HistoryLimit = 200;
     private int _index, _selectionGeneration;
-    /// <summary>待归档队列里见过的最大 ID：比它更大的记录进来就算新图，用来回到最新那张。</summary>
+    /// <summary>待审核队列里见过的最大 ID：比它更大的记录进来就算新图，用来回到最新那张。</summary>
     private int _newestSeen;
     private bool _busy, _active;
     private readonly Queue<ArchiveBatch> _archiveQueue = new();
@@ -162,6 +164,8 @@ public sealed partial class ReviewPage : Grid
 
     public bool HasUnconfirmedInput => _destinationEdited || _paintGesture ||
         _tagInputs.Values.Any(input => !string.IsNullOrWhiteSpace(input.Text));
+
+    internal void CloseBrowser() => _carousel.CloseBrowser();
 
     public async Task DrainWorkAsync()
     {
@@ -237,7 +241,7 @@ public sealed partial class ReviewPage : Grid
         };
         _carousel.MotionChanged += moving =>
         {
-            var hideDetails = moving && !_batchMode;
+            var hideDetails = moving && !_batchMode && _selected?.SourceMissing != true;
             _detailsHost.Opacity = hideDetails ? 0 : 1;
             _detailsHost.IsHitTestVisible = !hideDetails;
         };
@@ -258,6 +262,7 @@ public sealed partial class ReviewPage : Grid
             if (phase == "end") RenderBatchSelection(!wasMultiple);
             else
             {
+                if (_state == "pending") _batchSelected.ExceptWith(_rows.Where(row => row.SourceMissing).Select(row => row.Id));
                 _carousel.SetBatchMode(true, _batchSelected);
                 _count.Text = $"已选 {_batchSelected.Count} / {_rows.Count}";
             }
@@ -327,7 +332,7 @@ public sealed partial class ReviewPage : Grid
         {
             if (_busy) return;
             var wasMultiple = BatchMultiple;
-            if (_batchSelected.Count == _rows.Count) _batchSelected.Clear();
+            if (_batchSelected.Count == _rows.Count(row => _state == "ignored" || !row.SourceMissing)) _batchSelected.Clear();
             else { SelectAllBatch(); return; }
             _batchAnchorIndex = null;
             RenderBatchSelection(!wasMultiple);
@@ -347,7 +352,8 @@ public sealed partial class ReviewPage : Grid
         };
         ToolTipService.SetToolTip(_cardSize, "卡片大小");
         AutomationProperties.SetName(_cardSize, "批量审核卡片大小");
-        _restore.Click += (_, _) => Restore();
+        _restore.Click += async (_, _) => await RestoreAsync();
+        _deleteRecord.Click += async (_, _) => await DeleteRecordAsync();
         _showInGallery.Click += async (_, _) => await ShowInGalleryAsync();
         _showInExplorer.Click += (_, _) => RevealInExplorer();
         _cleanHistory.Click += async (_, _) => await CleanHistoryAsync();
@@ -386,7 +392,7 @@ public sealed partial class ReviewPage : Grid
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var header = new StackPanel { Spacing = 5 };
         var heading = new Grid();
-        heading.Children.Add(new TextBlock { Text = "归档审阅", FontSize = 25, FontWeight = FontWeights.SemiBold });
+        heading.Children.Add(new TextBlock { Text = "审核", FontSize = 25, FontWeight = FontWeights.SemiBold });
         _count.HorizontalAlignment = HorizontalAlignment.Right;
         heading.Children.Add(_count);
         header.Children.Add(heading);
@@ -402,7 +408,7 @@ public sealed partial class ReviewPage : Grid
         // 批量 AI 分析放在中间空隙的右端，靠右贴着卡片大小下拉，尺寸与两侧按钮一致。
         _batchAiAnalyze.Click += async (_, _) => await AnalyzeBatchWithAiAsync();
         AutomationProperties.SetName(_batchAiAnalyze, "用模型分析已选的图片");
-        ToolTipService.SetToolTip(_batchAiAnalyze, "对已勾选的待归档图片逐张角色、作品、分级非空覆盖；类型去重追加；作者和自定义不动");
+        ToolTipService.SetToolTip(_batchAiAnalyze, "对已勾选的待审核图片逐张角色、作品、分级非空覆盖；类型去重追加；作者和自定义不动");
         Grid.SetColumn(_batchAiAnalyze, 1);
         batchActions.Children.Add(_batchAiAnalyze);
         Grid.SetColumn(_cardSize, 2);
@@ -436,7 +442,7 @@ public sealed partial class ReviewPage : Grid
         var panel = _detailsPanel;
         var top = new Grid { MinHeight = 34 };
         top.Children.Add(_detailsHeading);
-        foreach (var (key, title) in new[] { ("pending", "待归档"), ("missing", "文件丢失"), ("history", "历史") })
+        foreach (var (key, title) in new[] { ("pending", "待审核"), ("ignored", "已忽略"), ("history", "历史") })
             _states.Items.Add(new ComboBoxItem { Tag = key, Content = title });
         _states.SelectedIndex = 0;
         _states.SelectionChanged += (_, _) =>
@@ -451,6 +457,9 @@ public sealed partial class ReviewPage : Grid
             }
         };
         top.Children.Add(_states);
+        _batchClassify.HorizontalAlignment = HorizontalAlignment.Right;
+        _batchClassify.Click += async (_, _) => await ClassifyAsync();
+        top.Children.Add(_batchClassify);
         panel.Children.Add(top);
         var titleRow = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 0, 0, 2) };
         titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -511,7 +520,8 @@ public sealed partial class ReviewPage : Grid
         archivePanel.Children.Add(actions);
         actions.Children.Add(_showInGallery);
         actions.Children.Add(_showInExplorer);
-        archivePanel.Children.Add(_restore);
+        actions.Children.Add(_restore);
+        actions.Children.Add(_deleteRecord);
         archivePanel.Children.Add(_status);
         Grid.SetRow(archivePanel, 1);
         host.Children.Add(archivePanel);
@@ -576,6 +586,12 @@ public sealed partial class ReviewPage : Grid
                         _normalizedPayloads[current.Id] = result[i].Payload;
                     }
                     result.RemoveAll(row => row.State == "pending" && store.IsIngestArchiving(row.Id));
+                    for (int i = 0; i < result.Count; i++)
+                    {
+                        var row = result[i];
+                        if (row.State != "done" && !File.Exists(IngestReview.LocalPath(row)))
+                            result[i] = row with { SourceMissing = true };
+                    }
                     return (result, reader.Roots().FirstOrDefault(root => root.Enabled)?.Path ?? "");
                 });
             }
@@ -590,7 +606,7 @@ public sealed partial class ReviewPage : Grid
                 _pendingNotificationId = null;
                 var index = _rows.FindIndex(row => row.Id == requested);
                 if (index >= 0) Select(index, false);
-                else _status.Text = "这张图片已处理，不在待归档队列中。";
+                else _status.Text = "这张图片已处理，不在待审核队列中。";
             }
             if (version == _reloadVersion) return;
         }
@@ -602,11 +618,11 @@ public sealed partial class ReviewPage : Grid
         var keep = _selected?.Id;
         _loadedState = state;
         _rows = rows;
-        if (_batchMode && state == "pending" && _rows.Count == 0) SetBatchMode(false);
+        if (_batchMode && _rows.Count == 0) SetBatchMode(false);
         _summary.Text = _state switch
         {
-            "pending" => "待归档",
-            "missing" => "文件丢失",
+            "pending" => "待审核",
+            "ignored" => "已忽略",
             _ => "历史",
         };
         if (string.IsNullOrWhiteSpace(_destination.Text))
@@ -621,7 +637,7 @@ public sealed partial class ReviewPage : Grid
             _settingDestination = false;
         }
         var found = keep.HasValue ? _rows.FindIndex(r => r.Id == keep.Value) : -1;
-        // 队列改成上新下旧（下标 0 是最新）。待归档里出现更大的 ID 就说明来了新图／新一批导入，直接停到最新那张。
+        // 队列改成上新下旧（下标 0 是最新）。待审核里出现更大的 ID 就说明来了新图／新一批导入，直接停到最新那张。
         var newest = _state == "pending" && _rows.Count > 0 ? _rows[0].Id : 0;
         var arrived = newest > _newestSeen;
         if (newest > _newestSeen) _newestSeen = newest;
@@ -649,7 +665,7 @@ public sealed partial class ReviewPage : Grid
     }
 
     /// <summary>
-    /// 待归档列表刷新后启动一次基础标签补全：分辨率/横竖图 + 空分级的模型判定。
+    /// 待审核列表刷新后启动一次基础标签补全：分辨率/横竖图 + 空分级的模型判定。
     /// 同一时刻只跑一个后台任务；期间又有新记录进来就记脏，结束后再补一轮。
     /// </summary>
     private void StartBasicsEnrichment()
@@ -663,7 +679,7 @@ public sealed partial class ReviewPage : Grid
         }
 
         var service = new IngestBasicsService(store, AppService.Settings.Settings.nsfw_model_dir);
-        var rows = _rows.ToArray();
+        var rows = _rows.Where(row => !row.SourceMissing).ToArray();
         _basicsDirty = false;
         if (_basicsCts is null || _basicsCts.IsCancellationRequested)
         {
@@ -863,8 +879,9 @@ public sealed partial class ReviewPage : Grid
         _ratingBadge = null;
         _ratingRebuild = null;
         _workRebuild = null;
-        for (var i = 0; i < IngestReview.Categories.Length; i++)
-            BuildTagGroup(IngestReview.Categories[i], IngestReview.Titles[i]);
+        if (_selected?.SourceMissing != true)
+            for (var i = 0; i < IngestReview.Categories.Length; i++)
+                BuildTagGroup(IngestReview.Categories[i], IngestReview.Titles[i]);
         foreach (var (category, text) in pending)
             if (_tagInputs.TryGetValue(category, out var input)) input.Text = text;
     }
@@ -872,7 +889,7 @@ public sealed partial class ReviewPage : Grid
     private void SetBatchMode(bool enabled)
     {
         if (_busy || AppService.IsShuttingDown) { _batchToggle.IsChecked = _batchMode; return; }
-        enabled &= _state == "pending";
+        enabled &= _state is "pending" or "ignored";
         if (_batchMode == enabled) return;
         if (enabled) _singleIndexBeforeBatch = _index;
         ExitPaintMode();
@@ -880,6 +897,7 @@ public sealed partial class ReviewPage : Grid
         _queueScroll.CancelInteraction();
         _queueScroll.Visibility = Visibility.Collapsed;
         _batchMode = enabled;
+        _status.Text = "";
         _queueScroll.Step = enabled ? 0 : 1;
         _destinationEdited = false;
         _batchToggle.IsChecked = enabled;
@@ -896,7 +914,7 @@ public sealed partial class ReviewPage : Grid
             // 切换会取消圆环运动，不再保证收到停稳通知；工作台必须立即恢复显示和交互。
             _detailsHost.Opacity = 1;
             _detailsHost.IsHitTestVisible = true;
-            _ = ResolveSavedPaletteLabelsAsync();
+            if (_state == "pending") _ = ResolveSavedPaletteLabelsAsync();
             RenderBatchSelection(true);
         }
         else Select(Math.Clamp(_singleIndexBeforeBatch, 0, Math.Max(0, _rows.Count - 1)), false);
@@ -907,7 +925,7 @@ public sealed partial class ReviewPage : Grid
     {
         if (!_batchMode || !_active || _busy || _paintGesture || AppService.IsShuttingDown) return;
         var wasMultiple = BatchMultiple;
-        _batchSelected.UnionWith(_rows.Select(row => row.Id));
+        _batchSelected.UnionWith(_rows.Where(row => _state == "ignored" || !row.SourceMissing).Select(row => row.Id));
         _batchAnchorIndex = null;
         RenderBatchSelection(!wasMultiple);
     }
@@ -964,6 +982,7 @@ public sealed partial class ReviewPage : Grid
 
     private void RenderBatchSelection(bool resetTags)
     {
+        if (_state == "pending") _batchSelected.ExceptWith(_rows.Where(row => row.SourceMissing).Select(row => row.Id));
         _selected = _batchSelected.Count == 1 ? _rows.FirstOrDefault(row => _batchSelected.Contains(row.Id)) : null;
         _tags = IngestReview.Categories.ToDictionary(category => category, _ => new List<string>());
         _count.Text = $"已选 {_batchSelected.Count} / {_rows.Count}";
@@ -993,8 +1012,8 @@ public sealed partial class ReviewPage : Grid
         {
             _title.Text = _state switch
             {
-                "pending" => "没有待归档图片",
-                "missing" => "没有文件丢失记录",
+                "pending" => "没有待审核图片",
+                "ignored" => "没有已忽略的图片",
                 _ => "没有历史记录",
             };
             _time.Text = _spec.Text = _pageUrl.Text = _path.Text = _currentPath.Text = "";
@@ -1025,7 +1044,8 @@ public sealed partial class ReviewPage : Grid
             "ignored" => "已忽略",
             _ => "",
         };
-        _stateBadge.Visibility = _state == "history" ? Visibility.Visible : Visibility.Collapsed;
+        if (row.SourceMissing) _stateBadge.Text = "文件丢失";
+        _stateBadge.Visibility = row.SourceMissing || _state == "history" ? Visibility.Visible : Visibility.Collapsed;
         var showCurrent = row.State == "done";
         SetCurrentPathVisible(showCurrent);
         if (showCurrent)
@@ -1036,15 +1056,16 @@ public sealed partial class ReviewPage : Grid
                 : current;
             ToolTipService.SetToolTip(_currentPath, current);
         }
-        if (row.State == "missing")
-            _status.Text = row.Note.Length > 0 ? row.Note : "源文件不可用";
-        else if (_state != "pending")
+        if (row.SourceMissing)
+            _status.Text = "文件丢失，源文件不可用";
+        else if (_state != "pending" || _status.Text == "文件丢失，源文件不可用")
             _status.Text = "";
         ToolTipService.SetToolTip(_path, local);
         ToolTipService.SetToolTip(_pageUrl, row.PageUrl);
         _tags = IngestReview.Tags(row.Payload, row.Rating);
-        for (var i = 0; i < IngestReview.Categories.Length; i++)
-            BuildTagGroup(IngestReview.Categories[i], IngestReview.Titles[i]);
+        if (!row.SourceMissing)
+            for (var i = 0; i < IngestReview.Categories.Length; i++)
+                BuildTagGroup(IngestReview.Categories[i], IngestReview.Titles[i]);
         UpdateButtons();
         RefreshDestination();
     }
@@ -1261,7 +1282,7 @@ public sealed partial class ReviewPage : Grid
                 }
                 else
                 {
-                    // 只有待归档的记录能改标签；查看已归档/已忽略时不显示叉号
+                    // 只有待审核的记录能改标签；查看已归档/已忽略时不显示叉号
                     Action? remove = _state != "pending" ? null : () =>
                     {
                         if (_busy) return;
@@ -1311,10 +1332,15 @@ public sealed partial class ReviewPage : Grid
         { _status.Text = "皮肤名称保存失败：" + ex.Message; }
     }
 
-    /// <summary>只判定当前待归档文件，后台推理期间锁定编辑，结果写回同一条队列记录。</summary>
+    /// <summary>只判定当前待审核文件，后台推理期间锁定编辑，结果写回同一条队列记录。</summary>
     private async Task ClassifyAsync()
     {
-        if (BatchMultiple) { await ClassifyBatchAsync(); return; }
+        if (!AppService.ModelAvailable(AppService.Settings.Settings.nsfw_model_dir))
+        {
+            (_owner as MainWindow)?.PromptForModel();
+            return;
+        }
+        if (_batchMode) { await ClassifyBatchAsync(); return; }
         if (_busy || AppService.IsShuttingDown || _selected is not { State: "pending" } row) return;
         SetBusy(true);
         UpdateButtons();
@@ -1350,7 +1376,7 @@ public sealed partial class ReviewPage : Grid
             || _selected is not { State: "pending" } row) return;
         if (!AppService.ModelAvailable(AppService.Settings.Settings.nsfw_model_dir))
         {
-            _status.Text = "还没有选择识别模型";
+            (_owner as MainWindow)?.PromptForModel();
             return;
         }
         SetBusy(true);
@@ -1384,7 +1410,7 @@ public sealed partial class ReviewPage : Grid
     }
 
     /// <summary>
-    /// 对一条待归档记录跑一次完整识别并写回：角色/作品顶替（模型没给就保留原值）、类型合并去重、分级替换。
+    /// 对一条待审核记录跑一次完整识别并写回：角色/作品顶替（模型没给就保留原值）、类型合并去重、分级替换。
     /// 返回错误文本，空串表示成功。
     /// </summary>
     private static (string Error, string Rating, string Device) ApplyModelToRow(StoreService store, int id,
@@ -1396,7 +1422,7 @@ public sealed partial class ReviewPage : Grid
             if (scorer is null) return (error, "", "");
         }
         var row = store.IngestRow(id);
-        if (row is not { State: "pending" }) return ("记录已不在待归档", "", "");
+        if (row is not { State: "pending" }) return ("记录已不在待审核", "", "");
         PixaiScore score;
         if (prepared is not null) score = scorer.Score(prepared);
         else
@@ -1487,14 +1513,14 @@ public sealed partial class ReviewPage : Grid
     }
 
     /// <summary>
-    /// 批量「AI分析」：对已勾选的待归档图片逐张跑同一套完整识别并写回（规则同单图，作者与自定义不动）。
+    /// 批量「AI分析」：对已勾选的待审核图片逐张跑同一套完整识别并写回（规则同单图，作者与自定义不动）。
     /// </summary>
     private async Task AnalyzeBatchWithAiAsync()
     {
         if (_busy || AppService.IsShuttingDown || AppService.Store is not { } store || _batchSelected.Count == 0) return;
         if (!AppService.ModelAvailable(AppService.Settings.Settings.nsfw_model_dir))
         {
-            _status.Text = "还没有选择识别模型";
+            (_owner as MainWindow)?.PromptForModel();
             return;
         }
         var ids = _batchSelected.ToArray();
@@ -1522,7 +1548,7 @@ public sealed partial class ReviewPage : Grid
                         var row = store.IngestRow(id);
                         if (row is not { State: "pending" })
                         {
-                            await inputs.Writer.WriteAsync((id, null, "记录已不在待归档"), token);
+                            await inputs.Writer.WriteAsync((id, null, "记录已不在待审核"), token);
                             return;
                         }
                         var path = IngestReview.LocalPath(row);
@@ -1808,6 +1834,7 @@ public sealed partial class ReviewPage : Grid
 
     private async Task ArchiveAsync()
     {
+        if (_state != "pending" || (!_batchMode && _selected?.SourceMissing == true)) return;
         if (_busy || _paintGesture || AppService.IsShuttingDown || AppService.Store is not { } store || AppService.Archiver is not { } archiver) return;
         if (!store.Roots().Any(root => root.Enabled))
         {
@@ -1858,7 +1885,7 @@ public sealed partial class ReviewPage : Grid
     }
 
     /// <summary>
-    /// 归档前是否需要先跑模型：待归档、没有分级、且角色/作品/作者/类型/自定义五类都空。
+    /// 归档前是否需要先跑模型：待审核、没有分级、且角色/作品/作者/类型/自定义五类都空。
     /// 分辨率由导入时算好，不参与「有没有标签」的判断。
     /// </summary>
     private static bool NeedsModelBeforeArchive(StoreService store, int id)
@@ -1874,8 +1901,9 @@ public sealed partial class ReviewPage : Grid
     private void Ignore()
     {
         if (_busy || AppService.IsShuttingDown || AppService.Store is not { } store) return;
+        if (_state != "pending") return;
         var rows = _batchMode ? _rows.Where(row => _batchSelected.Contains(row.Id)).ToList()
-            : _selected is { State: "pending" or "missing" } row
+            : _selected is { State: "pending", SourceMissing: false } row
                 ? [row]
                 : new List<StoreService.PendingIngestRow>();
         var ignored = 0;
@@ -1892,11 +1920,47 @@ public sealed partial class ReviewPage : Grid
         _status.Text = $"已忽略 {ignored} 张，磁盘文件保留";
     }
 
-    private void Restore()
+    private async Task RestoreAsync()
     {
-        if (_busy || AppService.IsShuttingDown || _selected is not { } row || AppService.Store is not { } store) return;
-        if (row.State == "done") { _status.Text = "已归档记录无需重复归档"; return; }
-        store.SetIngestState(row.Id, "pending", "");
+        if (_busy || AppService.IsShuttingDown || AppService.Store is not { } store) return;
+        var rows = _rows.Where(row => row.State == "ignored" &&
+            (_batchMode ? _batchSelected.Contains(row.Id) : _selected?.Id == row.Id)).ToArray();
+        SetBusy(true);
+        UpdateButtons();
+        try
+        {
+            int restored = await Task.Run(() => rows.Count(row => File.Exists(IngestReview.LocalPath(row))
+                && store.TrySetIngestState(row.Id, "ignored", "pending", "")));
+            (_owner as MainWindow)?.ShowRestoreResult(restored, rows.Length - restored);
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException ex)
+        {
+            _status.Text = "恢复审核记录失败：" + ex.Message;
+        }
+        finally
+        {
+            SetBusy(false);
+            Reload();
+            UpdateButtons();
+            Changed?.Invoke();
+        }
+    }
+
+    private async Task DeleteRecordAsync()
+    {
+        if (_busy || _batchMode || _selected is not { SourceMissing: true } row || AppService.Store is not { } store) return;
+        var confirm = new ContentDialog
+        {
+            Title = "删除记录", Content = $"确定删除「{row.InboxName}」的审核记录？不会删除磁盘文件。",
+            PrimaryButtonText = "删除记录", CloseButtonText = "取消", XamlRoot = XamlRoot
+        };
+        DialogService.UseDestructivePrimary(confirm);
+        if (await DialogService.ShowAsync(confirm) != ContentDialogResult.Primary) return;
+        lock (AppService.DbLock)
+        {
+            if (store.IngestRow(row.Id) is { } current && current.State == row.State &&
+                !File.Exists(IngestReview.LocalPath(current))) store.DeleteIngest(row.Id);
+        }
         Reload();
         Changed?.Invoke();
     }
@@ -1982,31 +2046,37 @@ public sealed partial class ReviewPage : Grid
     private void UpdateButtons()
     {
         var pending = _batchMode ? _batchSelected.Count > 0 : _selected is { State: "pending" };
-        var missing = _selected is { State: "missing" };
+        var missing = !_batchMode && _selected is { SourceMissing: true };
         var ignored = _selected is { State: "ignored" };
         var history = _state == "history";
         _archive.IsEnabled = !_busy && pending;
         _archive.Content = _batchMode ? $"批量归档（{_batchSelected.Count}）" : "归档此图，并查看下一张";
         _ignore.Content = _batchMode ? $"批量忽略（{_batchSelected.Count}）" : "忽略此图";
-        _archive.Visibility = _state == "pending" ? Visibility.Visible : Visibility.Collapsed;
-        _ignore.IsEnabled = !_busy && (pending || missing);
-        _ignore.Visibility = _state is "pending" or "missing" ? Visibility.Visible : Visibility.Collapsed;
-        _restore.Visibility = ignored || missing ? Visibility.Visible : Visibility.Collapsed;
-        _restore.IsEnabled = !_busy && _selected is not null;
-        _batchToggle.Visibility = _state == "pending" ? Visibility.Visible : Visibility.Collapsed;
-        _batchToggle.Content = _batchMode ? "退出批量审核" : "批量审核";
+        _archive.Visibility = _ignore.Visibility = _state == "pending" && !missing ? Visibility.Visible : Visibility.Collapsed;
+        _ignore.IsEnabled = !_busy && pending;
+        _deleteRecord.Visibility = missing ? Visibility.Visible : Visibility.Collapsed;
+        _deleteRecord.IsEnabled = !_busy;
+        _restore.Visibility = !missing && (ignored || (_batchMode && _state == "ignored")) ? Visibility.Visible : Visibility.Collapsed;
+        int recoverable = _batchMode && _state == "ignored"
+            ? _rows.Count(row => _batchSelected.Contains(row.Id) && !row.SourceMissing) : 0;
+        _restore.Content = _batchMode ? $"批量恢复（{recoverable}）" : "恢复到待审核";
+        _restore.IsEnabled = !_busy && (_batchMode
+            ? recoverable > 0 : ignored);
+        _batchToggle.Visibility = !history && (_batchMode || !missing || _rows.Count > 1) ? Visibility.Visible : Visibility.Collapsed;
+        _batchToggle.Content = _state == "ignored" ? (_batchMode ? "退出批量恢复" : "批量恢复") : (_batchMode ? "退出批量审核" : "批量审核");
         _batchToggle.IsEnabled = !_busy && (_batchMode || _rows.Count > 0);
         _selectAll.Visibility = _batchMode ? Visibility.Visible : Visibility.Collapsed;
-        _selectAll.IsEnabled = !_busy && _rows.Count > 0;
-        _selectAll.Content = _rows.Count > 0 && _batchSelected.Count == _rows.Count ? "取消全选" : "全选";
+        int selectable = _batchMode ? (_state == "ignored" ? _rows.Count : _rows.Count(row => !row.SourceMissing)) : 0;
+        _selectAll.IsEnabled = !_busy && selectable > 0;
+        _selectAll.Content = selectable > 0 && _batchSelected.Count == selectable ? "取消全选" : "全选";
         _cardSize.Visibility = _batchMode ? Visibility.Visible : Visibility.Collapsed;
         _cardSize.IsEnabled = !_busy;
         _imageDetails.Visibility = _batchMode ? Visibility.Collapsed : Visibility.Visible;
-        _detailsHeading.Text = _batchMode ? "标签工作台" : "图片详情";
+        _detailsHeading.Text = _batchMode ? (_state == "ignored" ? "批量恢复" : "标签工作台") : "图片详情";
         _detailsHeading.FontSize = _batchMode ? 25 : 12;
         _detailsHeading.Opacity = _batchMode ? 1 : .65;
-        _tagSection.Visibility = _batchMode ? Visibility.Collapsed : Visibility.Visible;
-        _workbench.Visibility = _batchMode ? Visibility.Visible : Visibility.Collapsed;
+        _tagSection.Visibility = _batchMode || missing ? Visibility.Collapsed : Visibility.Visible;
+        _workbench.Visibility = _batchMode && _state == "pending" ? Visibility.Visible : Visibility.Collapsed;
         if (_batchMode && _archivePanel.Parent == _detailsHost)
         {
             _detailsHost.Children.Remove(_archivePanel);
@@ -2017,8 +2087,10 @@ public sealed partial class ReviewPage : Grid
             _detailsPanel.Children.Remove(_archivePanel);
             _detailsHost.Children.Add(_archivePanel);
         }
-        _aiAnalyze.Visibility = _state == "pending" && !_batchMode ? Visibility.Visible : Visibility.Collapsed;
+        _aiAnalyze.Visibility = _state == "pending" && !_batchMode && !missing ? Visibility.Visible : Visibility.Collapsed;
         _aiAnalyze.IsEnabled = !_busy && _selected is { State: "pending" };
+        _batchClassify.Visibility = _batchMode && _state == "pending" ? Visibility.Visible : Visibility.Collapsed;
+        _batchClassify.IsEnabled = !_busy && !_paintGesture && _batchSelected.Count > 0;
         _batchAiAnalyze.Visibility = _batchMode && _state == "pending" ? Visibility.Visible : Visibility.Collapsed;
         _batchAiAnalyze.IsEnabled = !_busy && _batchSelected.Count > 0;
         _batchAiAnalyze.Content = _batchSelected.Count > 0 ? $"AI分析 ({_batchSelected.Count})" : "AI分析";
@@ -2029,14 +2101,14 @@ public sealed partial class ReviewPage : Grid
         _revealAllText.Text = _carousel.AllPreviewsRevealed ? "一键隐藏预览" : "一键显示预览";
         _states.IsEnabled = !_busy;
         _states.Visibility = _batchMode ? Visibility.Collapsed : Visibility.Visible;
-        _archiveDirGroup.Visibility = _state == "pending" ? Visibility.Visible : Visibility.Collapsed;
+        _archiveDirGroup.Visibility = _state == "pending" && !missing ? Visibility.Visible : Visibility.Collapsed;
         _destination.IsEnabled = _pickFolder.IsEnabled = !_busy && _state == "pending" && (!_batchMode || _batchSelected.Count > 0);
         _tagGroups.IsHitTestVisible = !_busy;
         var current = _selected is { } row ? IngestReview.CurrentPath(row) : "";
         var done = _selected is { State: "done" };
         _showInGallery.Visibility = history && done ? Visibility.Visible : Visibility.Collapsed;
         _showInGallery.IsEnabled = !_busy && current.Length > 0;
-        _showInExplorer.Visibility = history ? Visibility.Visible : Visibility.Collapsed;
+        _showInExplorer.Visibility = history && !missing ? Visibility.Visible : Visibility.Collapsed;
         _showInExplorer.IsEnabled = !_busy && current.Length > 0 && File.Exists(current);
         _cleanHistory.Visibility = history ? Visibility.Visible : Visibility.Collapsed;
         _cleanHistory.IsEnabled = !_busy && _rows.Count > 0;
@@ -2065,7 +2137,7 @@ public sealed partial class ReviewPage : Grid
             UpdateButtons();
             if (_batchMode)
             {
-                _ = ResolveSavedPaletteLabelsAsync();
+                if (_state == "pending") _ = ResolveSavedPaletteLabelsAsync();
                 UpdateWorkbenchState();
             }
             if (_tagDisplayDirty && !_batchMode && _selected is not null)
@@ -2079,7 +2151,6 @@ public sealed partial class ReviewPage : Grid
         if (AppService.Store is not { } store || _busy) return new(false, "审核页尚未就绪。");
         if (store.PendingLocalFile(path) is int existing)
         {
-            if (store.IngestRow(existing) is { State: "missing" }) store.SetIngestState(existing, "pending", "");
             OpenPending(existing); return new(true, "这张图片已在待审核中，已定位。");
         }
         await ImportAsync([path]);
